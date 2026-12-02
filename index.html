@@ -41,6 +41,7 @@
     var a = (args && args[0]) || {};
     if (READ_ONLY.indexOf(fn) >= 0 || fn === 'deleteTransaction') return true;
     if (fn === 'saveTransaction') return !!(a.id || a.newId);
+    if (fn === 'saveSplit') return !!a.split_id;   // split_id do app tạo, server chia lại tại chỗ → gửi lại không trùng
     return fn === 'saveTransfer' && !!(a.link_id || a.newLink);
   }
   var TIMEOUT_MS = 90000;   // Google đôi khi treo ~70 giây; quá 90 giây thì coi là lỗi để app báo/gửi lại
@@ -376,6 +377,15 @@ body.embed .toast { top: calc(max(env(safe-area-inset-top), 20px) + 54px); botto
 .mbars .mb-lbls { display: flex; gap: 4px; margin-top: 6px; }
 .mbars .mb-lbls span { flex: 1; text-align: center; font-size: 10px; color: var(--muted); cursor: pointer; }
 .mbars .mb-lbls span.on { color: var(--text); font-weight: 700; }
+/* Split: chia 1 khoản chi ra N ngày (SPEC_SPLIT) */
+.mlrow.split { align-items: flex-start; padding: 12px 0; cursor: default; }
+.mlrow.split .ml-ic { padding-top: 2px; }
+.split-ttl { font-size: 15px; margin-bottom: 8px; }
+.split-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.mlrow .split-chips .chip { padding: 5px 6px; min-width: 30px; justify-content: center; }
+.mlrow .split-chips input.split-in { width: 56px; padding: 3px 8px; font-size: 16px; text-align: center; color: var(--text); }
+.mlrow .split-chips input.split-in.on { color: var(--green); }
+.split-sum { margin-top: 8px; line-height: 1.45; }
 
 </style>
 </head>
@@ -389,6 +399,7 @@ body.embed .toast { top: calc(max(env(safe-area-inset-top), 20px) + 54px); botto
   </div>
 </div>
 <script>
+function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 // ===================================================================
 // CORE — format, RPC, model (mọi phép tính nằm ở đây; page chỉ hiển thị)
 // Đơn vị: NGHÌN ĐỒNG. Không nhân 1.000, không gắn ₫.
@@ -529,7 +540,7 @@ function buildModel(boot, today, outbox, hidden) {
     });
     o.amount = Number(o.amount) || 0;
     return o;
-  }).filter(t => !gone.has(t.id) && !(t.link_id && gone.has(t.link_id)));
+  }).filter(t => !gone.has(t.id) && !(t.link_id && gone.has(t.link_id)) && !(t.split_id && gone.has(t.split_id)));
   const have = new Set(tx.map(t => t.id)),
     sync = {},
     syncKey = {};
@@ -566,6 +577,20 @@ function buildModel(boot, today, outbox, hidden) {
   });
   const posted = tx.filter(t => t.status !== 'pending');
   const pending = tx.filter(t => t.status === 'pending');
+  // Khoản chia nhỏ (SPEC_SPLIT): các phần chung split_id → đánh số k/N theo ngày, kèm tổng của cả nhóm.
+  const splits = {};
+  posted.forEach(t => {
+    if (t.split_id) (splits[t.split_id] = splits[t.split_id] || []).push(t);
+  });
+  Object.values(splits).forEach(g => {
+    g.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : String(a.id) < String(b.id) ? -1 : 1);
+    const total = Math.round(sumBy(g, t => t.amount) * 100) / 100;
+    g.forEach((t, i) => {
+      t.splitK = i + 1;
+      t.splitN = g.length;
+      t.splitTotal = total;
+    });
+  });
   // Ví: ví có giao dịch nhưng chưa khai báo trong sheet Wallets vẫn hiện (số dư đầu = 0).
   const wl = (boot.wallets && boot.wallets.length ? boot.wallets : [{
     name: DEFAULT_WALLET,
@@ -622,7 +647,8 @@ function buildModel(boot, today, outbox, hidden) {
     today: today || localToday(),
     settings: boot.settings || {},
     sync,
-    syncKey
+    syncKey,
+    splits
   };
 }
 const DEFAULT_WALLET = 'Cash';
@@ -642,10 +668,66 @@ const savingsTarget = M => {
 const ALL_WALLETS = ''; // bộ lọc "Total" = các ví tính vào tổng (giống Account, My wallets)
 /** Ví có thuộc bộ lọc không: tên ví · '' = các ví tính vào tổng. */
 const inWallet = (M, wallet, name) => wallet ? name === wallet : M.inTotal.has(name);
-const nextDay = d => {
-  const x = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + 1);
+const addDays = (d, k) => {
+  const x = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + k);
   return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate());
 };
+const nextDay = d => addDays(d, 1);
+
+// ---- Chia nhỏ khoản chi theo ngày (docs/SPEC_SPLIT.md) ----
+const SPLIT_PRESETS = [7, 10, 14, 20, 30];
+const SPLIT_MAX = 90;
+/**
+ * Chia total ra `days` ngày liên tiếp từ start (tính cả ngày start) → [{date, amount}].
+ * Mỗi phần là số nghìn chẵn; phần lẻ cộng 1 vào các ngày đầu, phần thập phân (nếu có) vào ngày đầu → tổng luôn = total.
+ * Mỗi phần phải ≥ 1 → không chia được thì trả null. Server (splitPlan_ trong Code.gs) dùng đúng thuật toán này.
+ */
+function splitPlan(total, days, start) {
+  const c = Math.round(Number(total) * 100),
+    n = Math.floor(Number(days));
+  if (!(c > 0) || !(n >= 1) || n > SPLIT_MAX) return null;
+  const base = Math.floor(c / n / 100) * 100;
+  if (n > 1 && base < 100) return null;
+  const amt = Array(n).fill(base);
+  let rem = c - base * n,
+    i = 0;
+  while (rem >= 100) {
+    amt[i++] += 100;
+    rem -= 100;
+  }
+  amt[0] += rem;
+  return amt.map((a, k) => ({
+    date: addDays(start, k),
+    amount: a / 100
+  }));
+}
+/** Các phần của 1 khoản chia đang có, theo ngày. */
+const splitGroup = (M, sid) => sid && M.splits[sid] || [];
+/** Gộp các phần chia cùng nhóm trong danh sách thành 1 giao dịch (Review: 10 phần 90 không bị tính là "khoản nhỏ lặp lại"). */
+function mergeSplits(list) {
+  const out = [],
+    by = {};
+  list.forEach(t => {
+    if (!t.split_id) {
+      out.push(t);
+      return;
+    }
+    const g = by[t.split_id];
+    if (g) {
+      g.amount = Math.round((g.amount + t.amount) * 100) / 100;
+      g.parts++;
+      if (t.date < g.date) g.date = t.date;
+      return;
+    }
+    out.push(by[t.split_id] = {
+      ...t,
+      parts: 1
+    });
+  });
+  return out;
+}
+/** Chỉ giao dịch tới hết hôm nay: phần chia / khoản đặt ngày tương lai chưa tính vào chi tiêu (giống số dư ví). */
+const upToToday = (M, list) => list.filter(t => t.date <= M.today);
 /** Số dư trước ngày dateExclusive (không gồm ngày đó); bỏ trống = số dư hiện tại (tới hết hôm nay, chưa tính giao dịch đặt ngày tương lai). */
 function balanceAt(M, dateExclusive, wallet) {
   const lim = dateExclusive || nextDay(M.today);
@@ -724,6 +806,11 @@ function forecastOf(spent, target, prog) {
   const pace = w * (spent / d) + (1 - w) * ((target || 0) / D);
   return spent + pace * (D - d);
 }
+/**
+ * Dự báo phần linh hoạt khi có khoản chia nhỏ (SPEC_SPLIT §5): chi thường dự báo theo nhịp; phần chia đã tới ngày (known)
+ * và chưa tới ngày (sched) cộng đúng số, không nhân theo nhịp. Server: splitForecast_ trong Code.gs.
+ */
+const splitForecast = (o, target, prog) => forecastOf(o.spent - (o.known || 0), target, prog) + (o.known || 0) + (o.sched || 0);
 /** Chi phí cố định: tháng chưa hết → max(đã trả, target); hết tháng → số thật. */
 const fixedForecast = (spent, target, prog) => prog.d >= prog.D ? spent : Math.max(spent, target || 0);
 
@@ -738,12 +825,16 @@ function budgetTable(M, ym) {
   const lb = leafBudget(M, ym);
   const exp = reportable(M, monthTx(M, ym)).filter(t => t.type === 'expense');
   const parents = {};
+  // spent = chi tới hết hôm nay · known = phần chia nhỏ trong số đó (đã biết trước, không nhân theo nhịp)
+  // sched = dòng đặt ngày sau hôm nay trong tháng (phần chia chưa tới ngày) → chỉ cộng vào Forecast.
   const blank = name => ({
     name,
     target: 0,
     spent: 0,
     before: 0,
-    today: 0
+    today: 0,
+    known: 0,
+    sched: 0
   });
   const touch = p => parents[p] = parents[p] || {
     ...blank(p),
@@ -762,13 +853,18 @@ function budgetTable(M, ym) {
       ch = child(p, t.category);
     const k = t.date < M.today ? 'before' : t.date === M.today ? 'today' : null;
     [p, ch].forEach(o => {
+      if (!k) {
+        o.sched += t.amount;
+        return;
+      }
       o.spent += t.amount;
-      if (k) o[k] += t.amount;
+      o[k] += t.amount;
+      if (t.split_id) o.known += t.amount;
     });
   });
   const enrich = (o, fixed) => {
     const toDate = fixed ? o.target : o.target * prog.d / prog.D;
-    const forecast = fixed ? fixedForecast(o.spent, o.target, prog) : forecastOf(o.spent, o.target, prog);
+    const forecast = fixed ? fixedForecast(o.spent + o.sched, o.target, prog) : splitForecast(o, o.target, prog);
     return Object.assign(o, {
       fixed,
       toDate,
@@ -781,7 +877,7 @@ function budgetTable(M, ym) {
   const all = Object.values(parents).map(p => {
     p.children = Object.values(p.children).map(c => enrich(c, p.fixed)).sort((a, b) => b.target - a.target || b.spent - a.spent);
     return enrich(p, p.fixed);
-  }).filter(r => r.target || r.spent);
+  }).filter(r => r.target || r.spent || r.sched);
   // Linh hoạt: nhóm đã chi xếp trước theo % ngân sách đã dùng; nhóm chưa chi để riêng (trang gộp thành 1 dòng).
   const flex = all.filter(r => !r.fixed);
   const rows = flex.filter(r => r.spent > 0).sort((a, b) => b.used - a.used || b.spent - a.spent);
@@ -795,11 +891,17 @@ function budgetTable(M, ym) {
     flexSpent: sum(flex, 'spent'),
     flexBefore: sum(flex, 'before'),
     flexToday: sum(flex, 'today'),
+    flexKnown: sum(flex, 'known'),
+    flexSched: sum(flex, 'sched'),
     fixedTarget: sum(fixedRows, 'target'),
     fixedSpent: sum(fixedRows, 'spent')
   };
   T.toDate = T.flexTarget * prog.d / prog.D; // nhịp chỉ cho phần linh hoạt
-  T.forecast = forecastOf(T.flexSpent, T.flexTarget, prog) + sumBy(fixedRows, r => fixedForecast(r.spent, r.target, prog));
+  T.forecast = splitForecast({
+    spent: T.flexSpent,
+    known: T.flexKnown,
+    sched: T.flexSched
+  }, T.flexTarget, prog) + sumBy(fixedRows, r => fixedForecast(r.spent + r.sched, r.target, prog));
   T.remaining = T.target - T.spent;
   if (prog.isCurrent) {
     // Today = (target linh hoạt − chi linh hoạt tới hôm qua) ÷ số ngày còn lại tính cả hôm nay.
@@ -886,7 +988,7 @@ function totalStatus(T, prog) {
 
 /** Thu/chi/tiết kiệm của tháng + dự báo. */
 function monthSummary(M, ym) {
-  const list = reportable(M, monthTx(M, ym));
+  const list = reportable(M, upToToday(M, monthTx(M, ym)));
   const income = sumBy(list.filter(t => t.type === 'income'), t => t.amount);
   const expense = sumBy(list.filter(t => t.type === 'expense'), t => t.amount);
   return {
@@ -930,8 +1032,8 @@ function periodReport(M, period, until) {
   }, (_, i) => period + '-' + pad2(i + 1)) : [period];
   const first = months[0] + '-01',
     next = ymAdd(months[months.length - 1], 1) + '-01';
-  // until (yyyy-MM-dd): chỉ lấy tới ngày đó — để so "cùng số ngày" với kỳ đang chạy.
-  const list = reportable(M, M.posted.filter(t => t.date >= first && t.date < next && (!until || t.date <= until)));
+  // until (yyyy-MM-dd): chỉ lấy tới ngày đó — để so "cùng số ngày" với kỳ đang chạy. Dòng sau hôm nay (phần chia chưa tới ngày) chưa tính.
+  const list = reportable(M, M.posted.filter(t => t.date >= first && t.date < next && t.date <= M.today && (!until || t.date <= until)));
   const by = {
     expense: {},
     income: {}
@@ -1003,7 +1105,7 @@ function dailyCumulative(M, ym) {
   const D = daysIn(ym),
     prog = monthProgress(M, ym);
   const daily = Array(D).fill(0);
-  reportable(M, monthTx(M, ym)).filter(t => t.type === 'expense').forEach(t => {
+  reportable(M, upToToday(M, monthTx(M, ym))).filter(t => t.type === 'expense').forEach(t => {
     daily[+t.date.slice(8, 10) - 1] += t.amount;
   });
   const cum = [];
@@ -1186,7 +1288,8 @@ function parentBudget(M, ym) {
  * saving = số "có thể tiết kiệm" ước tính. waste[nhóm cha] không cộng trùng: max(tăng vọt, khoản nhỏ + khoản lớn).
  */
 function reviewSignals(M, ym) {
-  const cur = expenseOf(M, ym).filter(t => !M.isFixed(t.category) && organic(t));
+  // Khoản chia nhỏ: các phần trong tháng gộp thành 1 giao dịch (SPEC_SPLIT §5).
+  const cur = mergeSplits(expenseOf(M, ym).filter(t => !M.isFixed(t.category) && organic(t)));
   const signals = [];
   // 1. Tăng vọt theo nhóm lá so với TB 3 tháng trước.
   const curLeaf = sumByKey(cur, t => t.category),
@@ -1228,7 +1331,7 @@ function reviewSignals(M, ym) {
   });
   // 3. Khoản lớn bất thường: so với trung vị nhóm lá 6 tháng trước (cần ≥ 3 lần mua để có "mức thường").
   const hist = {};
-  for (let k = 1; k <= 6; k++) expenseOf(M, ymAdd(ym, -k)).filter(organic).forEach(t => {
+  for (let k = 1; k <= 6; k++) mergeSplits(expenseOf(M, ymAdd(ym, -k)).filter(organic)).forEach(t => {
     (hist[t.category] = hist[t.category] || []).push(t.amount);
   });
   cur.forEach(t => {
@@ -1293,7 +1396,7 @@ function reviewOverruns(M, ym) {
   const exp = expenseOf(M, ym);
   return bt.rows.concat(bt.unused, bt.fixedRows).filter(r => r.spent > r.target + 0.5).map(r => {
     const kids = r.children.filter(c => c.spent > 0).sort((a, b) => b.spent - a.spent);
-    const top = exp.filter(t => M.parentOf(t.category) === r.name).sort((a, b) => b.amount - a.amount).slice(0, 3);
+    const top = mergeSplits(exp.filter(t => M.parentOf(t.category) === r.name)).sort((a, b) => b.amount - a.amount).slice(0, 3);
     const overN = last3.filter(x => (x.b[r.name] || 0) > 0 && (x.s[r.name] || 0) > x.b[r.name]).length;
     return {
       name: r.name,
@@ -1486,21 +1589,20 @@ function MoneyInput({
   className,
   ...rest
 }) {
-  return /*#__PURE__*/React.createElement("input", {
-    ...rest,
+  return /*#__PURE__*/React.createElement("input", _extends({}, rest, {
     className: 'num ' + (className || ''),
     inputMode: "decimal",
     autoComplete: "off",
     value: fmtTyping(value),
     onChange: e => onChange(e.target.value.replace(/,/g, '').replace(/[^\d.-]/g, ''))
-  });
+  }));
 }
 function ErrBox({
   msg
 }) {
   return msg ? /*#__PURE__*/React.createElement("div", {
     className: "err"
-  }, "⚠️ ", String(msg)) : null;
+  }, "\u26A0\uFE0F ", String(msg)) : null;
 }
 function Toast({
   toast
@@ -1553,7 +1655,7 @@ function FullPage({
   }, /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
     onClick: onBack
-  }, "‹"), /*#__PURE__*/React.createElement("div", {
+  }, "\u2039"), /*#__PURE__*/React.createElement("div", {
     style: {
       fontWeight: 700,
       fontSize: 17
@@ -1576,7 +1678,7 @@ function MonthSwitch({
     className: "mswitch"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: () => setYm(ymAdd(ym, -1))
-  }, "‹"), /*#__PURE__*/React.createElement("div", {
+  }, "\u2039"), /*#__PURE__*/React.createElement("div", {
     style: {
       textAlign: 'center'
     },
@@ -1592,7 +1694,7 @@ function MonthSwitch({
     }
   }, rel || 'TAP FOR THIS MONTH')), /*#__PURE__*/React.createElement("button", {
     onClick: () => setYm(ymAdd(ym, 1))
-  }, "›"));
+  }, "\u203A"));
 }
 
 /** Thanh tiến độ: fill = đã chi/target cả tháng; vạch trắng = nhịp tới hôm nay (chỉ phần linh hoạt); vệt mờ = dự báo. */
@@ -1738,7 +1840,7 @@ function TxRow({
     title = (t.type === 'expense' ? 'Transfer to ' : 'Transfer from ') + (other ? other.wallet : '?');
     icon = '⇄';
   }
-  const sub = [t.note || (parent !== t.category ? M.disp(parent) : ''), multi && !isTransfer(t) && t.wallet !== DEFAULT_WALLET ? t.wallet : '', isP ? 'pending' : ''].filter(Boolean).join(' · ');
+  const sub = [t.split_id && t.splitN ? '✂ ' + t.splitK + '/' + t.splitN : '', t.note || (parent !== t.category ? M.disp(parent) : ''), multi && !isTransfer(t) && t.wallet !== DEFAULT_WALLET ? t.wallet : '', isP ? 'pending' : ''].filter(Boolean).join(' · ');
   return /*#__PURE__*/React.createElement("div", {
     className: 'item tap' + (isP || st ? ' pending' : ''),
     onClick: onClick
@@ -1750,9 +1852,9 @@ function TxRow({
     className: "t1 ellipsis"
   }, title), st === 'failed' ? /*#__PURE__*/React.createElement("div", {
     className: "t2 ellipsis red"
-  }, "⚠️ Not saved · tap to retry") : st === 'sending' ? /*#__PURE__*/React.createElement("div", {
+  }, "\u26A0\uFE0F Not saved \xB7 tap to retry") : st === 'sending' ? /*#__PURE__*/React.createElement("div", {
     className: "t2 ellipsis"
-  }, "Saving…") : /*#__PURE__*/React.createElement("div", {
+  }, "Saving\u2026") : /*#__PURE__*/React.createElement("div", {
     className: "t2 ellipsis"
   }, sub, isTransfer(t) ? (t.note ? ' · ' : '') + t.wallet : '')), /*#__PURE__*/React.createElement("div", {
     className: 'amt num ' + (t.type === 'income' ? 'blue' : 'red')
@@ -1760,11 +1862,13 @@ function TxRow({
 }
 function DayGroups({
   M,
-  list,
+  list: all,
   onEdit,
   onDelete
 }) {
   const byDay = {};
+  // Phần chia nhỏ chưa tới ngày: ẩn, tới ngày mới hiện (xem cả nhóm ở màn Edit split).
+  const list = all.filter(t => !(t.split_id && t.date > M.today));
   // Trong 1 ngày: nhập sau nằm trên (created_at giảm dần; trùng giờ — vd. dữ liệu import — thì dòng sau trong Sheet lên trên).
   list.map((t, i) => ({
     t,
@@ -1899,7 +2003,7 @@ function PendingCard({
   }, /*#__PURE__*/React.createElement("button", {
     className: "pill g",
     onClick: () => act(t, 'confirm')
-  }, "✓"), /*#__PURE__*/React.createElement("button", {
+  }, "\u2713"), /*#__PURE__*/React.createElement("button", {
     className: "pill n",
     onClick: () => act(t, 'skip')
   }, "Skip"))))));
@@ -1938,11 +2042,11 @@ function TransactionsPage({
   }, fmt(balanceAt(M, null, wallet)))), /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
     onClick: () => setShowSearch(!showSearch)
-  }, "🔍")), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDD0D")), /*#__PURE__*/React.createElement("div", {
     className: "sub"
   }, /*#__PURE__*/React.createElement("label", {
     className: "wsel"
-  }, /*#__PURE__*/React.createElement("span", null, w ? w.icon + ' ' + w.name : '🌐 Total', " ▾"), /*#__PURE__*/React.createElement("select", {
+  }, /*#__PURE__*/React.createElement("span", null, w ? w.icon + ' ' + w.name : '🌐 Total', " \u25BE"), /*#__PURE__*/React.createElement("select", {
     value: wallet,
     onChange: e => setWallet(e.target.value)
   }, M.wallets.filter(x => x.active !== false || x.name === wallet).map(x => /*#__PURE__*/React.createElement("option", {
@@ -1954,14 +2058,14 @@ function TransactionsPage({
     className: "unit"
   }, UNIT_LABEL))), showSearch && /*#__PURE__*/React.createElement("div", {
     className: "search"
-  }, /*#__PURE__*/React.createElement("span", null, "🔍"), /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDD0D"), /*#__PURE__*/React.createElement("input", {
     autoFocus: true,
     placeholder: "Search note or category (all months, all wallets)",
     value: q,
     onChange: e => setQ(e.target.value)
   }), q && /*#__PURE__*/React.createElement("button", {
     onClick: () => setQ('')
-  }, "✕")), !q && /*#__PURE__*/React.createElement(MonthSwitch, {
+  }, "\u2715")), !q && /*#__PURE__*/React.createElement(MonthSwitch, {
     ym: ym,
     setYm: setYm,
     today: M.today
@@ -2000,7 +2104,7 @@ function TransactionsPage({
   }, /*#__PURE__*/React.createElement("button", {
     className: "txt-btn",
     onClick: () => ctx.openReport(ym)
-  }, "View report for this period ›"))), !q && pend.length > 0 && /*#__PURE__*/React.createElement(PendingCard, {
+  }, "View report for this period \u203A"))), !q && pend.length > 0 && /*#__PURE__*/React.createElement(PendingCard, {
     M: M,
     ctx: ctx,
     list: pend
@@ -2009,7 +2113,7 @@ function TransactionsPage({
     style: {
       margin: '0 4px 10px'
     }
-  }, list.length, " results · total ", fmtS(sumBy(list, signed))), /*#__PURE__*/React.createElement(DayGroups, {
+  }, list.length, " results \xB7 total ", fmtS(sumBy(list, signed))), /*#__PURE__*/React.createElement(DayGroups, {
     M: M,
     list: list,
     onEdit: ctx.editTx,
@@ -2029,7 +2133,7 @@ function FixedCard({
   if (!rows.length) return null;
   return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
-  }, "Fixed costs · not paced daily"), /*#__PURE__*/React.createElement("div", {
+  }, "Fixed costs \xB7 not paced daily"), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, rows.map(r => {
     const s = paceStatus(r, prog);
@@ -2051,7 +2155,7 @@ function FixedCard({
       className: 'pill ' + s.cls
     }, s.text), /*#__PURE__*/React.createElement("span", {
       className: "chev"
-    }, "›")), /*#__PURE__*/React.createElement(BudgetBar, {
+    }, "\u203A")), /*#__PURE__*/React.createElement(BudgetBar, {
       r: r,
       prog: prog
     }), /*#__PURE__*/React.createElement("div", {
@@ -2097,7 +2201,7 @@ function BudgetsPage({
       className: 'pill ' + s.cls
     }, s.text), /*#__PURE__*/React.createElement("span", {
       className: "chev"
-    }, "›")), /*#__PURE__*/React.createElement(BudgetBar, {
+    }, "\u203A")), /*#__PURE__*/React.createElement(BudgetBar, {
       r: r,
       prog: prog
     }), /*#__PURE__*/React.createElement(BudgetLegend, {
@@ -2112,11 +2216,11 @@ function BudgetsPage({
   }, /*#__PURE__*/React.createElement("h1", null, "Budgets"), /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
     onClick: () => ctx.editBudgets(ym)
-  }, "✏️")), /*#__PURE__*/React.createElement("div", {
+  }, "\u270F\uFE0F")), /*#__PURE__*/React.createElement("div", {
     className: "sub"
   }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("span", {
     className: "dot"
-  }), prog.isCurrent ? 'Day ' + prog.d + ' of ' + prog.D : prog.d ? 'Closed month' : 'Upcoming month', " · ", ymLabel(ym)), /*#__PURE__*/React.createElement("span", {
+  }), prog.isCurrent ? 'Day ' + prog.d + ' of ' + prog.D : prog.d ? 'Closed month' : 'Upcoming month', " \xB7 ", ymLabel(ym)), /*#__PURE__*/React.createElement("span", {
     className: "unit"
   }, UNIT_LABEL))), /*#__PURE__*/React.createElement(MonthSwitch, {
     ym: ym,
@@ -2132,11 +2236,11 @@ function BudgetsPage({
       letterSpacing: .8,
       fontWeight: 600
     }
-  }, "TODAY · LEFT TO SPEND"), /*#__PURE__*/React.createElement("div", {
+  }, "TODAY \xB7 LEFT TO SPEND"), /*#__PURE__*/React.createElement("div", {
     className: 'big num' + (T.todayLeft < 0 ? ' red' : '')
   }, fmt(T.todayLeft)), /*#__PURE__*/React.createElement("div", {
     className: "small muted num"
-  }, "of ", fmt(T.todayBudget), " today · spent ", fmt(T.flexToday))) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  }, "of ", fmt(T.todayBudget), " today \xB7 spent ", fmt(T.flexToday))) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "muted small",
     style: {
       letterSpacing: .8,
@@ -2146,7 +2250,7 @@ function BudgetsPage({
     className: 'big num' + (prog.d && T.remaining < 0 ? ' red' : '')
   }, fmt(prog.d ? T.remaining : T.target))), /*#__PURE__*/React.createElement("span", {
     className: 'pill ' + st.cls
-  }, "● ", st.text)), prog.isCurrent ? /*#__PURE__*/React.createElement("div", {
+  }, "\u25CF ", st.text)), prog.isCurrent ? /*#__PURE__*/React.createElement("div", {
     className: "kgrid"
   }, /*#__PURE__*/React.createElement("div", {
     className: "kbox"
@@ -2211,15 +2315,15 @@ function BudgetsPage({
     onClick: () => ctx.openReview(ym)
   }, /*#__PURE__*/React.createElement("span", {
     className: "ic sm"
-  }, "📋"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDCCB"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "t1"
   }, "Month review"), /*#__PURE__*/React.createElement("div", {
     className: "t2"
-  }, "What went over · what to cut · budget for ", ymLabel(ymAdd(ym, 1)))), /*#__PURE__*/React.createElement("span", {
+  }, "What went over \xB7 what to cut \xB7 budget for ", ymLabel(ymAdd(ym, 1)))), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), /*#__PURE__*/React.createElement(FixedCard, {
+  }, "\u203A")), /*#__PURE__*/React.createElement(FixedCard, {
     M: M,
     ctx: ctx,
     rows: bt.fixedRows,
@@ -2230,7 +2334,7 @@ function BudgetsPage({
   }, "Flexible spending ", /*#__PURE__*/React.createElement("button", {
     className: "link",
     onClick: () => ctx.editBudgets(ym)
-  }, "✏️ Edit budgets")), /*#__PURE__*/React.createElement("div", {
+  }, "\u270F\uFE0F Edit budgets")), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, bt.rows.map(row), bt.unused.length > 0 && (showUnused ? bt.unused.map(row) : /*#__PURE__*/React.createElement("div", {
     className: "item tap",
@@ -2241,7 +2345,7 @@ function BudgetsPage({
     className: "num muted"
   }, fmt(sumBy(bt.unused, r => r.target))), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›"))), !bt.rows.length && !bt.unused.length && /*#__PURE__*/React.createElement("div", {
+  }, "\u203A"))), !bt.rows.length && !bt.unused.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
   }, "No budgets yet")));
 }
@@ -2321,7 +2425,7 @@ function BudgetDetail({
     prog: prog
   })), r.children.length > 1 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
-  }, "Sub-categories · one budget for the whole category"), /*#__PURE__*/React.createElement("div", {
+  }, "Sub-categories \xB7 one budget for the whole category"), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, r.children.slice().sort((a, b) => b.spent - a.spent).map(c => /*#__PURE__*/React.createElement("div", {
     className: "item",
@@ -2344,7 +2448,7 @@ function BudgetDetail({
     }
   }))))))), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
-  }, "Transactions · ", list.length), /*#__PURE__*/React.createElement(DayGroups, {
+  }, "Transactions \xB7 ", list.length), /*#__PURE__*/React.createElement(DayGroups, {
     M: M,
     list: list,
     onEdit: ctx.editTx,
@@ -2373,7 +2477,7 @@ function PeriodSwitch({
     className: "mswitch"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: () => step(-1)
-  }, "‹"), /*#__PURE__*/React.createElement("div", {
+  }, "\u2039"), /*#__PURE__*/React.createElement("div", {
     style: {
       textAlign: 'center'
     },
@@ -2389,7 +2493,7 @@ function PeriodSwitch({
     }
   }, rel || (isYear ? 'TAP FOR THIS YEAR' : 'TAP FOR THIS MONTH'))), /*#__PURE__*/React.createElement("button", {
     onClick: () => step(1)
-  }, "›"));
+  }, "\u203A"));
 }
 
 /** Thanh so sánh 1 giá trị với mục tiêu: fill = giá trị, vạch = mục tiêu. */
@@ -2427,7 +2531,7 @@ function Delta({
   const d = pctDelta(cur, prev);
   if (d == null || !isFinite(d)) return /*#__PURE__*/React.createElement("span", {
     className: "small muted"
-  }, "—"); // kỳ trước không có số → không so được
+  }, "\u2014"); // kỳ trước không có số → không so được
   const up = d > 0,
     good = goodWhenUp ? up : !up;
   return /*#__PURE__*/React.createElement("span", {
@@ -2691,15 +2795,15 @@ function ReportPage({
     onClick: () => ctx.openReview(period)
   }, /*#__PURE__*/React.createElement("span", {
     className: "ic sm"
-  }, "📋"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDCCB"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "t1"
   }, "Month review"), /*#__PURE__*/React.createElement("div", {
     className: "t2"
-  }, "What went over · what to cut · budget for ", ymLabel(ymAdd(period, 1)))), /*#__PURE__*/React.createElement("span", {
+  }, "What went over \xB7 what to cut \xB7 budget for ", ymLabel(ymAdd(period, 1)))), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")), /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "between"
@@ -2769,7 +2873,7 @@ function ReportPage({
     cur: R.income,
     prev: P.income,
     goodWhenUp: true
-  }), " · expense ", /*#__PURE__*/React.createElement(Delta, {
+  }), " \xB7 expense ", /*#__PURE__*/React.createElement(Delta, {
     cur: R.expense,
     prev: P.expense
   })), isYear && /*#__PURE__*/React.createElement("div", {
@@ -2777,7 +2881,7 @@ function ReportPage({
     style: {
       marginTop: 4
     }
-  }, "Average per month (", R.nLive, " mo): income ", fmt(R.income / R.nLive), " · expense ", fmt(R.expense / R.nLive))), /*#__PURE__*/React.createElement("div", {
+  }, "Average per month (", R.nLive, " mo): income ", fmt(R.income / R.nLive), " \xB7 expense ", fmt(R.expense / R.nLive))), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
   }, "Goals"), /*#__PURE__*/React.createElement("div", {
     className: "card"
@@ -2785,9 +2889,9 @@ function ReportPage({
     className: "between"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "t1"
-  }, "🐷 Savings rate · forecast"), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDC37 Savings rate \xB7 forecast"), /*#__PURE__*/React.createElement("div", {
     className: "small muted"
-  }, "Target ", fmtPct(sv.target), " · expected income ", fmt(sv.expIncome), sv.incomeIsEstimate ? ' (avg 3 mo)' : '')), /*#__PURE__*/React.createElement("span", {
+  }, "Target ", fmtPct(sv.target), " \xB7 expected income ", fmt(sv.expIncome), sv.incomeIsEstimate ? ' (avg 3 mo)' : '')), /*#__PURE__*/React.createElement("span", {
     className: 'pill ' + (sv.fcPct >= sv.target ? 'g' : 'a')
   }, fmtPct(sv.fcPct), sv.fcPct >= sv.target ? ' ✓' : '')), /*#__PURE__*/React.createElement(GoalBar, {
     value: Math.max(0, sv.fcSaved),
@@ -2801,7 +2905,7 @@ function ReportPage({
     className: "between"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "t1"
-  }, "🐷 Savings rate"), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDC37 Savings rate"), /*#__PURE__*/React.createElement("div", {
     className: "small muted"
   }, "Target ", fmtPct(R.target), " of income", running ? ' · so far' : '')), /*#__PURE__*/React.createElement("span", {
     className: 'pill ' + (R.savedPct == null ? 'n' : rateOk ? 'g' : 'a')
@@ -2820,9 +2924,9 @@ function ReportPage({
       className: "between"
     }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
       className: "t1"
-    }, "🎯 Budget · forecast"), /*#__PURE__*/React.createElement("div", {
+    }, "\uD83C\uDFAF Budget \xB7 forecast"), /*#__PURE__*/React.createElement("div", {
       className: "small muted num"
-    }, "Flexible ", fmt(T.flexSpent), " vs pace ", fmt(T.toDate), " · fixed paid ", fmt(T.fixedSpent), " / ", fmt(T.fixedTarget))), /*#__PURE__*/React.createElement("span", {
+    }, "Flexible ", fmt(T.flexSpent), " vs pace ", fmt(T.toDate), " \xB7 fixed paid ", fmt(T.fixedSpent), " / ", fmt(T.fixedTarget))), /*#__PURE__*/React.createElement("span", {
       className: 'pill ' + st.cls
     }, st.text)), /*#__PURE__*/React.createElement(GoalBar, {
       value: T.forecast,
@@ -2835,7 +2939,7 @@ function ReportPage({
     className: "between"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "t1"
-  }, "🎯 Budget"), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83C\uDFAF Budget"), /*#__PURE__*/React.createElement("div", {
     className: "small muted"
   }, !R.budget ? 'No budget set for this period' : isYear ? 'Since ' + ymShort(R.bStart) + ' (' + R.bMonths + ' mo' + (running ? ', this month to date' : '') + ')' : 'Monthly budget')), /*#__PURE__*/React.createElement("span", {
     className: 'pill ' + (!R.budget ? 'n' : budLeft >= 0 ? 'g' : 'r')
@@ -2911,7 +3015,7 @@ function ReportPage({
       goodWhenUp: type === 'income'
     })))), /*#__PURE__*/React.createElement("span", {
       className: "chev"
-    }, "›"));
+    }, "\u203A"));
   }), !parts.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
   }, "No data")), isYear && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
@@ -2932,7 +3036,7 @@ function ReportPage({
     className: 'num ' + (x.income && (x.income - x.expense) / x.income >= R.target ? 'green' : x.net < 0 ? 'red' : 'amber')
   }, x.income ? fmtPct((x.income - x.expense) / x.income) : '—'))))), /*#__PURE__*/React.createElement("div", {
     className: "foot-note"
-  }, isYear && running ? '* this month so far · ' : '', UNIT_LABEL, " · transfers, investments, loans and balance adjustments are not counted as income/expense"));
+  }, isYear && running ? '* this month so far · ' : '', UNIT_LABEL, " \xB7 transfers, investments, loans and balance adjustments are not counted as income/expense"));
 }
 
 /**
@@ -3033,7 +3137,7 @@ function CategoryDrill({
   const [leaf, setLeaf] = useState(null);
   const [pick, setPick] = useState(null); // 'yyyy-MM' đang chọn trên biểu đồ cột · null = cả kỳ
   const kids = new Set(M.childrenOf[parent] || [parent]);
-  const all = reportable(M, M.posted.filter(t => t.date >= R.first && t.date < R.next)).filter(t => t.type === type && kids.has(t.category));
+  const all = reportable(M, M.posted.filter(t => t.date >= R.first && t.date < R.next && t.date <= M.today)).filter(t => t.type === type && kids.has(t.category));
   const sumCat = arr => {
     const o = {};
     arr.forEach(t => {
@@ -3070,7 +3174,7 @@ function CategoryDrill({
       style: {
         margin: '4px 2px 12px'
       }
-    }, /*#__PURE__*/React.createElement("span", null, label, " · ", lAll.length, " transactions"), /*#__PURE__*/React.createElement("span", {
+    }, /*#__PURE__*/React.createElement("span", null, label, " \xB7 ", lAll.length, " transactions"), /*#__PURE__*/React.createElement("span", {
       className: "num"
     }, fmt(sumBy(lAll, t => t.amount)))), R.isYear && /*#__PURE__*/React.createElement(MonthBars, {
       M: M,
@@ -3081,7 +3185,7 @@ function CategoryDrill({
       type: type
     }), pick && /*#__PURE__*/React.createElement("div", {
       className: "sec-title"
-    }, scope, " · ", l.length, " transaction", l.length === 1 ? '' : 's'), l.length ? /*#__PURE__*/React.createElement(DayGroups, {
+    }, scope, " \xB7 ", l.length, " transaction", l.length === 1 ? '' : 's'), l.length ? /*#__PURE__*/React.createElement(DayGroups, {
       M: M,
       list: l,
       onEdit: ctx.editTx,
@@ -3100,7 +3204,7 @@ function CategoryDrill({
     style: {
       margin: '4px 2px 12px'
     }
-  }, /*#__PURE__*/React.createElement("span", null, label, " · ", all.length, " transactions"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, label, " \xB7 ", all.length, " transactions"), /*#__PURE__*/React.createElement("span", {
     className: "unit"
   }, UNIT_LABEL)), R.isYear && /*#__PURE__*/React.createElement(MonthBars, {
     M: M,
@@ -3146,9 +3250,9 @@ function CategoryDrill({
     }
   })), /*#__PURE__*/React.createElement("div", {
     className: "t2"
-  }, fmtPct(p.v / tot), " · ", list.filter(t => t.category === p.k).length, " transactions")), /*#__PURE__*/React.createElement("span", {
+  }, fmtPct(p.v / tot), " \xB7 ", list.filter(t => t.category === p.k).length, " transactions")), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›"))))) : /*#__PURE__*/React.createElement("div", {
+  }, "\u203A"))))) : /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty"
@@ -3187,7 +3291,7 @@ function WalletsPage({
     className: "amt num"
   }, fmt(w.balance)), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›"));
+  }, "\u203A"));
   return /*#__PURE__*/React.createElement(FullPage, {
     title: "My wallets",
     onBack: onBack,
@@ -3196,7 +3300,7 @@ function WalletsPage({
       onClick: () => setEdit({
         isNew: true
       })
-    }, "＋")
+    }, "\uFF0B")
   }, /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
@@ -3216,7 +3320,7 @@ function WalletsPage({
     onClick: () => setEdit({
       isNew: true
     })
-  }, "＋ Add wallet"), /*#__PURE__*/React.createElement("button", {
+  }, "\uFF0B Add wallet"), /*#__PURE__*/React.createElement("button", {
     className: "btn ghost",
     style: {
       marginTop: 10
@@ -3227,7 +3331,7 @@ function WalletsPage({
       icon: '🐷',
       name: 'Savings'
     })
-  }, "🐷 Add savings wallet"), edit && /*#__PURE__*/React.createElement(WalletEdit, {
+  }, "\uD83D\uDC37 Add savings wallet"), edit && /*#__PURE__*/React.createElement(WalletEdit, {
     M: M,
     ctx: ctx,
     w: edit,
@@ -3277,15 +3381,15 @@ function WalletDetail({
     className: "wbtns"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: () => setAdjust(true)
-  }, /*#__PURE__*/React.createElement("span", null, "⚖️"), "Adjust balance"), /*#__PURE__*/React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("span", null, "\u2696\uFE0F"), "Adjust balance"), /*#__PURE__*/React.createElement("button", {
     onClick: () => ctx.addTransfer(name)
-  }, /*#__PURE__*/React.createElement("span", null, "⇄"), "Transfer"), /*#__PURE__*/React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("span", null, "\u21C4"), "Transfer"), /*#__PURE__*/React.createElement("button", {
     onClick: () => ctx.addTx({
       wallet: name
     })
-  }, /*#__PURE__*/React.createElement("span", null, "＋"), "Add"), /*#__PURE__*/React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("span", null, "\uFF0B"), "Add"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setEdit(true)
-  }, /*#__PURE__*/React.createElement("span", null, "✏️"), "Edit"))), /*#__PURE__*/React.createElement(MonthSwitch, {
+  }, /*#__PURE__*/React.createElement("span", null, "\u270F\uFE0F"), "Edit"))), /*#__PURE__*/React.createElement(MonthSwitch, {
     ym: ym,
     setYm: setYm,
     today: M.today
@@ -3315,7 +3419,7 @@ function WalletDetail({
     className: "muted"
   }, "Outflow"), /*#__PURE__*/React.createElement("span", {
     className: "num red"
-  }, "−", fmt(exp))), /*#__PURE__*/React.createElement("div", {
+  }, "\u2212", fmt(exp))), /*#__PURE__*/React.createElement("div", {
     className: "divider"
   }), /*#__PURE__*/React.createElement("div", {
     className: "between"
@@ -3429,7 +3533,7 @@ function AdjustSheet({
     style: {
       marginTop: 6
     }
-  }, "Recorded today as \"Balance adjustment\" — not counted in income/expense reports.")), /*#__PURE__*/React.createElement("div", {
+  }, "Recorded today as \"Balance adjustment\" \u2014 not counted in income/expense reports.")), /*#__PURE__*/React.createElement("div", {
     className: "muted small",
     style: {
       margin: '4px'
@@ -3522,7 +3626,7 @@ function WalletEdit({
       icon: f.icon === '🐷' ? '👛' : f.icon,
       exclude_total: w.isNew ? false : f.exclude_total
     })
-  }, "👛 Basic"), /*#__PURE__*/React.createElement("button", {
+  }, "\uD83D\uDC5B Basic"), /*#__PURE__*/React.createElement("button", {
     className: 'e' + (f.kind === 'savings' ? ' on' : ''),
     onClick: () => setF({
       ...f,
@@ -3530,7 +3634,7 @@ function WalletEdit({
       icon: f.icon === '👛' ? '🐷' : f.icon,
       exclude_total: w.isNew ? true : f.exclude_total
     })
-  }, "🐷 Savings")), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDC37 Savings")), /*#__PURE__*/React.createElement("div", {
     className: "field"
   }, /*#__PURE__*/React.createElement("span", {
     className: "grow"
@@ -3580,7 +3684,7 @@ function WalletEdit({
     style: {
       margin: '6px 4px'
     }
-  }, "Move money in with ⇄ Transfer (Cash → ", f.name || 'Savings', "). Transfers don't count as expenses, so your savings rate stays correct."), /*#__PURE__*/React.createElement("div", {
+  }, "Move money in with \u21C4 Transfer (Cash \u2192 ", f.name || 'Savings', "). Transfers don't count as expenses, so your savings rate stays correct."), /*#__PURE__*/React.createElement("div", {
     className: "muted small",
     style: {
       margin: '4px'
@@ -3641,7 +3745,7 @@ function AlertCard({
       className: "grow"
     }, /*#__PURE__*/React.createElement("div", {
       className: "t1 ellipsis"
-    }, over ? '⛔' : '⚠️', " ", M.disp(r.name), " · ", head), /*#__PURE__*/React.createElement("div", {
+    }, over ? '⛔' : '⚠️', " ", M.disp(r.name), " \xB7 ", head), /*#__PURE__*/React.createElement("div", {
       className: "t2 num"
     }, sub)), /*#__PURE__*/React.createElement("button", {
       className: "x",
@@ -3650,7 +3754,7 @@ function AlertCard({
         e.stopPropagation();
         hide(a);
       }
-    }, "✕"));
+    }, "\u2715"));
   }));
 }
 const ddmm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
@@ -3775,7 +3879,7 @@ function ReviewPage({
     style: {
       margin: '4px 2px 12px'
     }
-  }, /*#__PURE__*/React.createElement("span", null, ymLabel(ym), " · closed month"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, ymLabel(ym), " \xB7 closed month"), /*#__PURE__*/React.createElement("span", {
     className: "unit"
   }, UNIT_LABEL)), /*#__PURE__*/React.createElement("div", {
     className: "card"
@@ -3822,11 +3926,11 @@ function ReviewPage({
     style: {
       marginTop: 12
     }
-  }, "💡 Avoidable spending found: about ", /*#__PURE__*/React.createElement("b", {
+  }, "\uD83D\uDCA1 Avoidable spending found: about ", /*#__PURE__*/React.createElement("b", {
     className: "green num"
   }, fmt(R.possible)))), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
-  }, "Over budget · ", R.overs.length), /*#__PURE__*/React.createElement("div", {
+  }, "Over budget \xB7 ", R.overs.length), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, R.overs.map(o => /*#__PURE__*/React.createElement("div", {
     className: "item tap",
@@ -3850,9 +3954,9 @@ function ReviewPage({
     className: "t2 ellipsis num"
   }, "Biggest ", ddmm(o.top[0].date), " ", o.top[0].note ? '“' + o.top[0].note + '” ' : '', fmt(o.top[0].amount))), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›"))), !R.overs.length && /*#__PURE__*/React.createElement("div", {
+  }, "\u203A"))), !R.overs.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
-  }, "No category went over budget 🎉")), /*#__PURE__*/React.createElement("div", {
+  }, "No category went over budget \uD83C\uDF89")), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
   }, "Could cut", R.possible > 0 ? ' · ~' + fmt(R.possible) : ''), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
@@ -3896,7 +4000,7 @@ function ReviewPage({
     className: "grow muted"
   }, R.signals.length - 6, " more signals"), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), !R.signals.length && /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")), !R.signals.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
   }, "No unusual spending found")), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
@@ -3904,7 +4008,7 @@ function ReviewPage({
     className: "card"
   }, A ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "t1"
-  }, "🤖 ", A.headline), (A.insights || []).map((x, i) => /*#__PURE__*/React.createElement("div", {
+  }, "\uD83E\uDD16 ", A.headline), (A.insights || []).map((x, i) => /*#__PURE__*/React.createElement("div", {
     className: "rv-ai",
     key: i
   }, /*#__PURE__*/React.createElement("div", {
@@ -3920,14 +4024,14 @@ function ReviewPage({
     key: i
   }, /*#__PURE__*/React.createElement("span", {
     className: "grow ellipsis"
-  }, x.label, " × ", x.count, x.category ? ' · ' + x.category : ''), /*#__PURE__*/React.createElement("span", {
+  }, x.label, " \xD7 ", x.count, x.category ? ' · ' + x.category : ''), /*#__PURE__*/React.createElement("span", {
     className: "num"
   }, fmt(x.total))))), (A.actions || []).length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "rv-ai"
   }, /*#__PURE__*/React.createElement("b", null, "Next month"), A.actions.map((x, i) => /*#__PURE__*/React.createElement("div", {
     className: "small",
     key: i
-  }, "✅ ", x))), /*#__PURE__*/React.createElement("div", {
+  }, "\u2705 ", x))), /*#__PURE__*/React.createElement("div", {
     className: "small muted",
     style: {
       marginTop: 10
@@ -3948,7 +4052,7 @@ function ReviewPage({
     disabled: aiBusy
   }, aiBusy ? 'Analyzing… (up to 1 min)' : '🤖 Analyze with AI')), aiErr && /*#__PURE__*/React.createElement("div", {
     className: "err"
-  }, "⚠️ ", aiErr)), /*#__PURE__*/React.createElement("div", {
+  }, "\u26A0\uFE0F ", aiErr)), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
   }, "Budget for ", ymLabel(R.next)), /*#__PURE__*/React.createElement("div", {
     className: "card bsum"
@@ -3973,11 +4077,11 @@ function ReviewPage({
     }
   }, total > P.goal ? /*#__PURE__*/React.createElement("span", {
     className: "red"
-  }, "Still ", fmt(total - P.goal), " over the goal — lower some categories below.") : total < P.goal ? /*#__PURE__*/React.createElement("span", {
+  }, "Still ", fmt(total - P.goal), " over the goal \u2014 lower some categories below.") : total < P.goal ? /*#__PURE__*/React.createElement("span", {
     className: "muted"
   }, "Buffer ", fmt(P.goal - total), " left unassigned.") : /*#__PURE__*/React.createElement("span", {
     className: "green"
-  }, "Matches your goal ✓"))), /*#__PURE__*/React.createElement("div", {
+  }, "Matches your goal \u2713"))), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, P.rows.map(r => /*#__PURE__*/React.createElement("div", {
     className: "brow",
@@ -3993,7 +4097,7 @@ function ReviewPage({
     className: "t1 ellipsis"
   }, M.disp(r.name), r.fixed ? /*#__PURE__*/React.createElement("span", {
     className: "muted small"
-  }, " · fixed") : ''), /*#__PURE__*/React.createElement("div", {
+  }, " \xB7 fixed") : ''), /*#__PURE__*/React.createElement("div", {
     className: "t2 num"
   }, whyText(M, r, ym))), /*#__PURE__*/React.createElement(MoneyInput, {
     className: "binp",
@@ -4018,12 +4122,12 @@ function ReviewPage({
       textAlign: 'center',
       marginTop: 8
     }
-  }, "✓ ", ymLabel(R.next), " already has its own budget · ", /*#__PURE__*/React.createElement("button", {
+  }, "\u2713 ", ymLabel(R.next), " already has its own budget \xB7 ", /*#__PURE__*/React.createElement("button", {
     className: "link",
     onClick: () => ctx.editBudgets(R.next)
   }, "Edit budgets")), /*#__PURE__*/React.createElement("div", {
     className: "foot-note"
-  }, UNIT_LABEL, " · fixed costs are not cut · thresholds can be changed in the Settings tab of the Sheet"));
+  }, UNIT_LABEL, " \xB7 fixed costs are not cut \xB7 thresholds can be changed in the Settings tab of the Sheet"));
 }
 
 // ===================================================================
@@ -4104,7 +4208,7 @@ function CategorySelect({
     className: "grow"
   }, M.disp(n)), value === n && /*#__PURE__*/React.createElement("span", {
     className: "green"
-  }, "✓"));
+  }, "\u2713"));
   return /*#__PURE__*/React.createElement("div", {
     className: "cs-full"
   }, /*#__PURE__*/React.createElement("div", {
@@ -4112,7 +4216,7 @@ function CategorySelect({
   }, /*#__PURE__*/React.createElement("button", {
     className: "txt-btn",
     onClick: onClose
-  }, "‹ Back"), /*#__PURE__*/React.createElement("div", {
+  }, "\u2039 Back"), /*#__PURE__*/React.createElement("div", {
     className: "ttl"
   }, "Select category"), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -4131,7 +4235,7 @@ function CategorySelect({
     onClick: () => setTab('income')
   }, "INCOME")), /*#__PURE__*/React.createElement("div", {
     className: "field"
-  }, /*#__PURE__*/React.createElement("span", null, "🔍"), /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDD0D"), /*#__PURE__*/React.createElement("input", {
     placeholder: "Search",
     value: q,
     onChange: e => setQ(e.target.value),
@@ -4195,14 +4299,21 @@ function AddTxSheet({
 }) {
   const editing = !!(tx && tx.id);
   const pair = editing && isTransfer(tx) ? transferPair(M, tx) : null;
+  // Sửa 1 phần của khoản chia nhỏ = sửa cả nhóm: tiền = tổng, ngày = ngày bắt đầu, Split = số phần (SPEC_SPLIT §3–4).
+  const group = editing && tx.split_id && splitGroup(M, tx.split_id).length ? splitGroup(M, tx.split_id) : null;
+  const g0 = group ? group[0] : null;
   const wallets = M.wallets.filter(w => w.active !== false || tx && w.name === tx.wallet);
   const defWallet = tx && tx.wallet || (wallets[0] || {}).name || DEFAULT_WALLET;
   const [mode, setMode] = useState(pair || tx && tx.transfer ? 'transfer' : tx && tx.type ? tx.type : 'expense');
-  const [amount, setAmount] = useState(tx && tx.amount ? String(tx.amount) : '');
+  const [amount, setAmount] = useState(g0 ? String(g0.splitTotal) : tx && tx.amount ? String(tx.amount) : '');
   const [category, setCategory] = useState(tx && tx.category && !pair ? tx.category : '');
   const [auto, setAuto] = useState(false); // nhóm đang là đoán tự động theo số tiền
   const [note, setNote] = useState(tx ? tx.note || '' : '');
-  const [date, setDate] = useState(tx && tx.date ? tx.date : M.today);
+  const [date, setDate] = useState(g0 ? g0.date : tx && tx.date ? tx.date : M.today);
+  const gCustom = group && !SPLIT_PRESETS.includes(group.length) ? String(group.length) : '';
+  const [split, setSplit] = useState(group ? group.length : 1); // 1 = Off
+  const [splitTxt, setSplitTxt] = useState(gCustom); // ô tự gõ số ngày (⋯)
+  const [splitCustom, setSplitCustom] = useState(!!gCustom);
   const [wallet, setWallet] = useState(defWallet);
   const firstOther = n => (wallets.find(w => w.name !== n) || {}).name || '';
   const [from, setFrom] = useState(pair && pair.out ? pair.out.wallet : tx && tx.from || defWallet);
@@ -4235,6 +4346,8 @@ function AddTxSheet({
   const amt = calcEval(amount); // amount là biểu thức bàn phím: "35+20×2"
   const pendingCalc = hasOp(amount);
   const ready = amt > 0 && (isT ? from && to && from !== to : !!category);
+  const days = mode === 'expense' ? split : 1; // chỉ chia khoản chi
+  const plan = days > 1 && amt > 0 ? splitPlan(amt, days, date) : null;
   const onQuick = v => {
     setQuick(v);
     const p = parseQuick(M, v);
@@ -4296,6 +4409,30 @@ function AddTxSheet({
       if (!top.length) setPicker(true);else setErr('Choose a category');
       return;
     }
+    // Chia nhỏ (hoặc đang sửa 1 khoản đã chia): server tạo / chia lại / gộp về 1 dòng trong 1 lần gọi.
+    if (group || days > 1) {
+      if (days > 1 && !plan) {
+        setErr('Amount too small to split');
+        return;
+      }
+      setBusy(true);
+      setErr('');
+      ctx.saveSplit({
+        split_id: group ? tx.split_id : '',
+        id: g0 ? g0.id : editing ? tx.id : '',
+        start: date,
+        days,
+        total: amt,
+        type: mode,
+        category,
+        note: note.trim(),
+        wallet
+      }).then(onClose).catch(e => {
+        setErr(String(e));
+        setBusy(false);
+      });
+      return;
+    }
     setBusy(true);
     setErr('');
     ctx.saveTx({
@@ -4341,13 +4478,46 @@ function AddTxSheet({
     }
   };
   const del = () => {
-    if (!confirm(pair ? 'Delete this transfer (both sides)?' : 'Delete this transaction?')) return;
+    if (!confirm(pair ? 'Delete this transfer (both sides)?' : group ? 'Delete all ' + group.length + ' parts (' + fmt(g0.splitTotal) + ')?' : 'Delete this transaction?')) return;
     setBusy(true);
     ctx.deleteTx(tx.id).then(onClose).catch(e => {
       setErr(String(e));
       setBusy(false);
     });
   };
+  // ---- Split ----
+  const pickSplit = n => {
+    setSplit(n);
+    setSplitCustom(false);
+    setSplitTxt('');
+    setErr('');
+  };
+  const onSplitTxt = v => {
+    const s = String(v).replace(/\D/g, '').slice(0, 2);
+    const n = parseInt(s, 10);
+    setSplitTxt(s);
+    setSplit(n >= 2 ? Math.min(n, SPLIT_MAX) : 1);
+    setErr('');
+  };
+  const dm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+  const splitInfo = (() => {
+    if (!plan) return null;
+    const a = plan.map(x => x.amount),
+      lo = Math.min(...a),
+      hi = Math.max(...a),
+      byM = {};
+    plan.forEach(x => {
+      const m = x.date.slice(0, 7);
+      byM[m] = (byM[m] || 0) + 1;
+    });
+    const ms = Object.keys(byM);
+    return {
+      line: days + ' days · ' + dm(plan[0].date) + ' → ' + dm(plan[plan.length - 1].date) + ' · ' + (lo === hi ? fmt(lo) : fmt(lo) + '–' + fmt(hi)) + '/day',
+      months: ms.length > 1 ? ms.map(m => MON3[+m.slice(5, 7) - 1] + ' ' + byM[m] + (byM[m] === 1 ? ' day' : ' days')).join(' · ') : ''
+    };
+  })();
+  const gLeft = group ? group.filter(t => t.date > M.today) : [];
+  const gProgress = group && (gLeft.length ? group.length - gLeft.length + '/' + group.length + ' done · ' + gLeft.length + ' left: ' + fmt(sumBy(gLeft, t => t.amount)) : 'All ' + group.length + ' parts done');
   const amtColor = mode === 'income' ? 'var(--blue)' : isT ? 'var(--text)' : 'var(--red)';
   const yesterday = (() => {
     const y = new Date(M.today + 'T00:00:00');
@@ -4372,7 +4542,7 @@ function AddTxSheet({
     className: "muted"
   }, "Choose wallet")), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "▾"), /*#__PURE__*/React.createElement("select", {
+  }, "\u25BE"), /*#__PURE__*/React.createElement("select", {
     className: "ml-date",
     value: val,
     onChange: e => set(e.target.value),
@@ -4432,7 +4602,7 @@ function AddTxSheet({
     }, "Income"), /*#__PURE__*/React.createElement("button", {
       className: 't' + (isT ? ' on' : ''),
       onClick: () => switchMode('transfer')
-    }, "⇄ Transfer")), /*#__PURE__*/React.createElement("div", {
+    }, "\u21C4 Transfer")), /*#__PURE__*/React.createElement("div", {
       className: "mlform"
     }, amountRow, isT ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
       className: "tw"
@@ -4440,7 +4610,7 @@ function AddTxSheet({
       className: "swapw",
       onClick: swapW,
       "aria-label": "Swap wallets"
-    }, "⇅"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    }, "\u21C5"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
       className: "mlrow",
       onClick: () => setPicker(true)
     }, /*#__PURE__*/React.createElement("div", {
@@ -4455,7 +4625,7 @@ function AddTxSheet({
       }
     }, "auto")), /*#__PURE__*/React.createElement("span", {
       className: "chev"
-    }, "›")), /*#__PURE__*/React.createElement("div", {
+    }, "\u203A")), /*#__PURE__*/React.createElement("div", {
       className: "catchips one"
     }, chips.map(n => /*#__PURE__*/React.createElement("button", {
       key: n,
@@ -4469,11 +4639,11 @@ function AddTxSheet({
       onClick: () => setPicker(true)
     }, /*#__PURE__*/React.createElement("span", {
       className: "ci"
-    }, "⋯"), /*#__PURE__*/React.createElement("span", null, "More")))), /*#__PURE__*/React.createElement("div", {
+    }, "\u22EF"), /*#__PURE__*/React.createElement("span", null, "More")))), /*#__PURE__*/React.createElement("div", {
       className: "mlrow"
     }, /*#__PURE__*/React.createElement("span", {
       className: "ml-ic"
-    }, "≡"), /*#__PURE__*/React.createElement("input", {
+    }, "\u2261"), /*#__PURE__*/React.createElement("input", {
       className: "grow",
       placeholder: "Write note",
       value: note,
@@ -4488,7 +4658,7 @@ function AddTxSheet({
       onClick: () => setDate(yesterday)
     }, "Yesterday"), /*#__PURE__*/React.createElement("label", {
       className: 'chip rel' + (otherDate ? ' on' : '')
-    }, "📅 ", otherDate ? date.slice(8, 10) + '/' + date.slice(5, 7) : 'Date', /*#__PURE__*/React.createElement("input", {
+    }, "\uD83D\uDCC5 ", otherDate ? date.slice(8, 10) + '/' + date.slice(5, 7) : 'Date', /*#__PURE__*/React.createElement("input", {
       type: "date",
       className: "ml-date",
       value: date,
@@ -4498,7 +4668,7 @@ function AddTxSheet({
       style: {
         marginLeft: 'auto'
       }
-    }, ((M.walletBy[wallet] || {}).icon || '👛') + ' ' + wallet, " ▾", /*#__PURE__*/React.createElement("select", {
+    }, ((M.walletBy[wallet] || {}).icon || '👛') + ' ' + wallet, " \u25BE", /*#__PURE__*/React.createElement("select", {
       className: "ml-date",
       value: wallet,
       onChange: e => setWallet(e.target.value)
@@ -4507,7 +4677,7 @@ function AddTxSheet({
       value: w.name
     }, w.name))))), err && /*#__PURE__*/React.createElement("div", {
       className: "qa-err"
-    }, "⚠️ ", err), keypad('qa-kp'), picker && /*#__PURE__*/React.createElement(CategorySelect, {
+    }, "\u26A0\uFE0F ", err), keypad('qa-kp'), picker && /*#__PURE__*/React.createElement(CategorySelect, {
       M: M,
       type: isT ? 'expense' : mode,
       value: category,
@@ -4516,7 +4686,7 @@ function AddTxSheet({
     }));
   }
   return /*#__PURE__*/React.createElement(Sheet, {
-    title: editing ? pair ? 'Edit transfer' : 'Edit transaction' : 'Add transaction',
+    title: editing ? pair ? 'Edit transfer' : group ? 'Edit split' : 'Edit transaction' : 'Add transaction',
     onClose: onClose,
     right: busy ? /*#__PURE__*/React.createElement("span", {
       className: "spinner"
@@ -4535,9 +4705,9 @@ function AddTxSheet({
   }, "Income"), !editing && /*#__PURE__*/React.createElement("button", {
     className: 't' + (isT ? ' on' : ''),
     onClick: () => switchMode('transfer')
-  }, "⇄ Transfer")), !editing && quickMode && !isT && /*#__PURE__*/React.createElement("div", {
+  }, "\u21C4 Transfer")), !editing && quickMode && !isT && /*#__PURE__*/React.createElement("div", {
     className: "quick"
-  }, /*#__PURE__*/React.createElement("span", null, "⚡"), /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("span", null, "\u26A1"), /*#__PURE__*/React.createElement("input", {
     placeholder: "Quick entry: \"cf 35\"",
     value: quick,
     onChange: e => onQuick(e.target.value),
@@ -4550,7 +4720,7 @@ function AddTxSheet({
   }), quick && /*#__PURE__*/React.createElement("button", {
     className: "muted",
     onClick: () => onQuick('')
-  }, "✕")), /*#__PURE__*/React.createElement("div", {
+  }, "\u2715")), /*#__PURE__*/React.createElement("div", {
     className: "mlform"
   }, /*#__PURE__*/React.createElement("div", {
     className: 'mlrow amt' + (kp ? ' focus' : ''),
@@ -4572,7 +4742,7 @@ function AddTxSheet({
     className: "swapw",
     onClick: swapW,
     "aria-label": "Swap wallets"
-  }, "⇅"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, "\u21C5"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "mlrow",
     onClick: () => {
       setKp(false);
@@ -4590,7 +4760,7 @@ function AddTxSheet({
     }
   }, "auto")), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), chips.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")), chips.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "catchips"
   }, chips.map(n => /*#__PURE__*/React.createElement("button", {
     key: n,
@@ -4607,11 +4777,11 @@ function AddTxSheet({
     }
   }, /*#__PURE__*/React.createElement("span", {
     className: "ci"
-  }, "⋯"), /*#__PURE__*/React.createElement("span", null, "More")))), /*#__PURE__*/React.createElement("div", {
+  }, "\u22EF"), /*#__PURE__*/React.createElement("span", null, "More")))), /*#__PURE__*/React.createElement("div", {
     className: "mlrow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ml-ic"
-  }, "≡"), /*#__PURE__*/React.createElement("input", {
+  }, "\u2261"), /*#__PURE__*/React.createElement("input", {
     className: "grow",
     placeholder: "Write note",
     value: note,
@@ -4621,7 +4791,7 @@ function AddTxSheet({
     className: "mlrow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ml-ic"
-  }, "📅"), /*#__PURE__*/React.createElement("label", {
+  }, "\uD83D\uDCC5"), /*#__PURE__*/React.createElement("label", {
     className: "grow",
     style: {
       position: 'relative',
@@ -4641,7 +4811,47 @@ function AddTxSheet({
   }, "Today"), /*#__PURE__*/React.createElement("button", {
     className: 'chip' + (date === yesterday ? ' on' : ''),
     onClick: () => setDate(yesterday)
-  }, "Yesterday")), !isT && (wallets.length > 1 || wallet !== DEFAULT_WALLET) && walletSel(wallet, setWallet, '', '👛')), /*#__PURE__*/React.createElement(ErrBox, {
+  }, "Yesterday")), mode === 'expense' && /*#__PURE__*/React.createElement("div", {
+    className: "mlrow split"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ml-ic"
+  }, "\u2702\uFE0F"), /*#__PURE__*/React.createElement("div", {
+    className: "grow",
+    style: {
+      minWidth: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "split-ttl"
+  }, "Split over days"), /*#__PURE__*/React.createElement("div", {
+    className: "split-chips"
+  }, [1].concat(SPLIT_PRESETS).map(n => /*#__PURE__*/React.createElement("button", {
+    key: n,
+    className: 'chip' + (split === n ? ' on' : ''),
+    onClick: () => pickSplit(n)
+  }, n === 1 ? 'Off' : n)), splitCustom ? /*#__PURE__*/React.createElement("input", {
+    className: 'chip split-in num' + (split > 1 && !SPLIT_PRESETS.includes(split) ? ' on' : ''),
+    type: "text",
+    inputMode: "numeric",
+    pattern: "[0-9]*",
+    placeholder: "days",
+    value: splitTxt,
+    autoFocus: !gCustom,
+    onChange: e => onSplitTxt(e.target.value),
+    onFocus: () => setKp(false)
+  }) : /*#__PURE__*/React.createElement("button", {
+    className: "chip",
+    onClick: () => {
+      setSplitCustom(true);
+      setKp(false);
+    },
+    "aria-label": "Other number of days"
+  }, "\u22EF")), splitInfo && /*#__PURE__*/React.createElement("div", {
+    className: "small muted split-sum"
+  }, splitInfo.line, splitInfo.months && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("br", null), splitInfo.months)), days > 1 && amt > 0 && !plan && /*#__PURE__*/React.createElement("div", {
+    className: "small red split-sum"
+  }, "Amount too small to split"), gProgress && /*#__PURE__*/React.createElement("div", {
+    className: "small muted split-sum"
+  }, gProgress))), !isT && (wallets.length > 1 || wallet !== DEFAULT_WALLET) && walletSel(wallet, setWallet, '', '👛')), /*#__PURE__*/React.createElement(ErrBox, {
     msg: err
   }), !kp && /*#__PURE__*/React.createElement("button", {
     className: "btn",
@@ -4828,7 +5038,7 @@ function EditBudgetsSheet({
       className: "t1 ellipsis"
     }, pc.display, pc.active === false && /*#__PURE__*/React.createElement("span", {
       className: "muted small"
-    }, " · hidden")), /*#__PURE__*/React.createElement("div", {
+    }, " \xB7 hidden")), /*#__PURE__*/React.createElement("div", {
       className: "t2 num ellipsis"
     }, a ? 'Avg 3 mo ' + fmt(a) : 'No spending last 3 mo', scope === 'month' && usual ? ' · usual ' + fmt(usual) : ''), kids.length > 0 && /*#__PURE__*/React.createElement("div", {
       className: "t2 ellipsis",
@@ -4849,7 +5059,7 @@ function EditBudgetsSheet({
     style: {
       margin: '4px 4px 10px'
     }
-  }, UNIT_LABEL, " · One budget per category, covering all its sub-categories"), /*#__PURE__*/React.createElement("button", {
+  }, UNIT_LABEL, " \xB7 One budget per category, covering all its sub-categories"), /*#__PURE__*/React.createElement("button", {
     className: "btn",
     onClick: save,
     disabled: busy
@@ -4933,7 +5143,7 @@ function AccountPage({
     className: "hdr"
   }, /*#__PURE__*/React.createElement("h1", null, "Account"), /*#__PURE__*/React.createElement("div", {
     className: "sub"
-  }, /*#__PURE__*/React.createElement("span", null, "Personal · ", wb.length, " wallet(s)"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, "Personal \xB7 ", wb.length, " wallet(s)"), /*#__PURE__*/React.createElement("span", {
     className: "unit"
   }, UNIT_LABEL))), /*#__PURE__*/React.createElement("div", {
     className: "card"
@@ -4956,7 +5166,7 @@ function AccountPage({
   }, "My wallets"), /*#__PURE__*/React.createElement("button", {
     className: "link",
     onClick: () => ctx.openWallets()
-  }, "Manage ›")), wb.map(w => /*#__PURE__*/React.createElement("div", {
+  }, "Manage \u203A")), wb.map(w => /*#__PURE__*/React.createElement("div", {
     className: "item tap",
     key: w.name,
     onClick: () => ctx.openWallet(w.name)
@@ -4972,7 +5182,7 @@ function AccountPage({
     className: "amt num"
   }, money(w.balance)), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")))), /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")))), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
   }, "Goals"), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
@@ -5018,31 +5228,31 @@ function AccountPage({
     onClick: () => setSub('recurring')
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "🔁"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDD01"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Recurring bills"), /*#__PURE__*/React.createElement("span", {
     className: "muted"
   }, M.boot.recurring.filter(r => r.active).length), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")), /*#__PURE__*/React.createElement("div", {
     className: "item tap",
     onClick: () => ctx.editBudgets(ymOf(M.today))
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "🎯"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83C\uDFAF"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Budgets"), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), /*#__PURE__*/React.createElement("div", {
+  }, "\u203A")), /*#__PURE__*/React.createElement("div", {
     className: "item tap",
     onClick: () => setSub('categories')
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "🗂️"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDDC2\uFE0F"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Categories & quick-entry aliases"), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›"))), /*#__PURE__*/React.createElement("div", {
+  }, "\u203A"))), /*#__PURE__*/React.createElement("div", {
     className: "sec-title"
   }, "Data"), /*#__PURE__*/React.createElement("div", {
     className: "card tight"
@@ -5051,11 +5261,11 @@ function AccountPage({
     onClick: exportCsv
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "⬇️"), /*#__PURE__*/React.createElement("span", {
+  }, "\u2B07\uFE0F"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Export CSV"), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), /*#__PURE__*/React.createElement("a", {
+  }, "\u203A")), /*#__PURE__*/React.createElement("a", {
     className: "item tap",
     href: M.boot.meta.sheetUrl,
     target: "_blank",
@@ -5065,16 +5275,16 @@ function AccountPage({
     }
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "📄"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDCC4"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Open Google Sheet"), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "↗")), /*#__PURE__*/React.createElement("div", {
+  }, "\u2197")), /*#__PURE__*/React.createElement("div", {
     className: "item tap",
     onClick: () => ctx.reload('Refreshed')
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic sm"
-  }, "🔄"), /*#__PURE__*/React.createElement("span", {
+  }, "\uD83D\uDD04"), /*#__PURE__*/React.createElement("span", {
     className: "grow"
   }, "Refresh data"))));
 }
@@ -5097,7 +5307,7 @@ function RecurringPage({
         note: '',
         active: true
       })
-    }, "＋")
+    }, "\uFF0B")
   }, /*#__PURE__*/React.createElement("div", {
     className: "card tight"
   }, list.map(r => /*#__PURE__*/React.createElement("div", {
@@ -5115,7 +5325,7 @@ function RecurringPage({
     className: "t1"
   }, M.disp(r.category)), /*#__PURE__*/React.createElement("div", {
     className: "t2"
-  }, "Day ", r.day, " · ", r.note || '—', r.active ? '' : ' · paused', r.active && r.start && r.start > ymOf(M.today) ? ' · from ' + ymShort(r.start) : '')), /*#__PURE__*/React.createElement("div", {
+  }, "Day ", r.day, " \xB7 ", r.note || '—', r.active ? '' : ' · paused', r.active && r.start && r.start > ymOf(M.today) ? ' · from ' + ymShort(r.start) : '')), /*#__PURE__*/React.createElement("div", {
     className: "amt num"
   }, fmt(r.amount)))), !list.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
@@ -5181,7 +5391,7 @@ function RecurringEdit({
     className: "muted"
   }, "Select category")), /*#__PURE__*/React.createElement("span", {
     className: "chev"
-  }, "›")), picker && /*#__PURE__*/React.createElement(CategoryPicker, {
+  }, "\u203A")), picker && /*#__PURE__*/React.createElement(CategoryPicker, {
     M: M,
     type: "expense",
     value: f.category,
@@ -5209,7 +5419,7 @@ function RecurringEdit({
     className: "field"
   }, /*#__PURE__*/React.createElement("span", {
     className: "grow"
-  }, "Due day (1–28)"), /*#__PURE__*/React.createElement("input", {
+  }, "Due day (1\u201328)"), /*#__PURE__*/React.createElement("input", {
     className: "num",
     style: {
       textAlign: 'right'
@@ -5222,7 +5432,7 @@ function RecurringEdit({
     })
   })), /*#__PURE__*/React.createElement("div", {
     className: "field"
-  }, /*#__PURE__*/React.createElement("span", null, "📝"), /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDCDD"), /*#__PURE__*/React.createElement("input", {
     placeholder: "Note",
     value: f.note,
     onChange: e => setF({
@@ -5292,11 +5502,11 @@ function CategoriesPage({
       className: "t1"
     }, c.display, c.display !== c.name ? /*#__PURE__*/React.createElement("span", {
       className: "muted small"
-    }, " · ", c.name) : null), /*#__PURE__*/React.createElement("div", {
+    }, " \xB7 ", c.name) : null), /*#__PURE__*/React.createElement("div", {
       className: "t2"
     }, [c.alias && 'alias: ' + c.alias, c.fixed && !c.parent && 'fixed costs', c.exclude && 'excluded from reports', c.active === false && 'hidden'].filter(Boolean).join(' · ') || ' ')), /*#__PURE__*/React.createElement("span", {
       className: "chev"
-    }, "›"));
+    }, "\u203A"));
   }))), /*#__PURE__*/React.createElement("button", {
     className: "btn ghost",
     onClick: () => setEdit({
@@ -5311,7 +5521,7 @@ function CategoriesPage({
       active: true,
       isNew: true
     })
-  }, "＋ New category"), edit && /*#__PURE__*/React.createElement(CategoryEdit, {
+  }, "\uFF0B New category"), edit && /*#__PURE__*/React.createElement(CategoryEdit, {
     M: M,
     ctx: ctx,
     c: edit,
@@ -5448,7 +5658,7 @@ function CategoryEdit({
     }
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
-  }, "— none (top level) —"), parents.map(p => /*#__PURE__*/React.createElement("option", {
+  }, "\u2014 none (top level) \u2014"), parents.map(p => /*#__PURE__*/React.createElement("option", {
     key: p.name,
     value: p.name
   }, p.display)))), !f.parent && bool('fixed', 'Fixed costs (not paced daily)'), bool('exclude', 'Exclude from reports'), bool('active', 'Visible'));
@@ -5531,19 +5741,22 @@ function App() {
     // Server đã có → bỏ khỏi hàng chờ; id đang ẩn mà server không còn → xoá xong, bỏ ẩn.
     const ci = b.tx.cols.indexOf('id'),
       cl = b.tx.cols.indexOf('link_id'),
+      cs = b.tx.cols.indexOf('split_id'),
       ids = new Set(),
-      links = new Set();
+      links = new Set(),
+      splits = new Set();
     b.tx.rows.forEach(r => {
       ids.add(r[ci]);
       if (r[cl]) links.add(r[cl]);
+      if (cs >= 0 && r[cs]) splits.add(r[cs]);
     });
     setOutbox(o => {
-      const n = o.filter(it => it.kind === 'transfer' ? !links.has(it.key) : !ids.has(it.key));
+      const n = o.filter(it => it.kind === 'transfer' ? !links.has(it.key) : it.kind === 'split' ? !splits.has(it.key) : !ids.has(it.key));
       return n.length === o.length ? o : n;
     });
     setHidden(h => {
       if (!h.size) return h;
-      const n = new Set([...h].filter(x => ids.has(x) || links.has(x)));
+      const n = new Set([...h].filter(x => ids.has(x) || links.has(x) || splits.has(x)));
       return n.size === h.size ? h : n;
     });
     return b;
@@ -5564,19 +5777,26 @@ function App() {
       ...x,
       state: 'sending'
     } : x));
-    return rpc(item.kind === 'transfer' ? 'saveTransfer' : 'saveTransaction', item.payload).then(res => {
+    const fn = item.kind === 'transfer' ? 'saveTransfer' : item.kind === 'split' ? 'saveSplit' : 'saveTransaction';
+    return rpc(fn, item.payload).then(res => {
       seen(res.version);
       const rows = item.kind === 'transfer' ? item.rows.map(r => ({
         ...r,
         link_id: res.link_id,
         id: r.type === 'income' ? res.ids.in : res.ids.out
+      })) : item.kind === 'split' ? res.rows.map(r => ({
+        ...item.rows[0],
+        id: r.id,
+        date: r.date,
+        amount: r.amount,
+        split_id: res.split_id
       })) : item.rows;
       patchLocal(list => {
         const have = new Set(list.map(x => x.id));
         return list.concat(rows.filter(r => !have.has(r.id)));
       });
       setOutbox(o => o.filter(x => x.key !== item.key));
-      say(item.kind === 'transfer' ? 'Transferred ' + fmt(item.payload.amount) + ' · ' + item.payload.from + ' → ' + item.payload.to : 'Saved ' + fmt(item.payload.amount));
+      say(item.kind === 'transfer' ? 'Transferred ' + fmt(item.payload.amount) + ' · ' + item.payload.from + ' → ' + item.payload.to : item.kind === 'split' ? 'Saved ' + fmt(item.payload.total) + ' · split ' + item.payload.days + ' days' : 'Saved ' + fmt(item.payload.amount));
       load().catch(() => {});
     }).catch(e => {
       setOutbox(o => o.map(x => x.key === item.key ? {
@@ -5710,7 +5930,11 @@ function App() {
         tx: t
       });
     },
-    deleteTxRow: t => ctx.deleteTx(t.id),
+    // Vuốt xoá 1 phần của khoản chia nhỏ → hỏi lại rồi xoá cả nhóm (giao dịch thường vẫn xoá luôn, không hỏi).
+    deleteTxRow: t => {
+      if (t.split_id && t.splitN > 1 && !confirm('Delete all ' + t.splitN + ' parts (' + fmt(t.splitTotal) + ')?')) return Promise.resolve();
+      return ctx.deleteTx(t.id);
+    },
     addTx: preset => setSheet({
       kind: 'tx',
       tx: preset || null
@@ -5781,13 +6005,15 @@ function App() {
         const key = M.syncKey[id],
           it = outbox.find(x => x.key === key);
         setOutbox(o => o.filter(x => x.key !== key));
-        if (it && it.kind === 'tx') rpc('deleteTransaction', id).then(() => load().catch(() => {})).catch(() => {}); // phòng khi server thật ra đã lưu
+        // Phòng khi server thật ra đã lưu. Khoản chia: chưa biết id thật → xoá theo split_id (server nhận cả mã nhóm).
+        if (it && (it.kind === 'tx' || it.kind === 'split')) rpc('deleteTransaction', it.kind === 'split' ? it.key : id).then(() => load().catch(() => {})).catch(() => {});
         say('Deleted');
         return Promise.resolve();
       }
       const t = M && M.tx.find(x => x.id === id),
-        link = t && t.link_id;
-      const keys = link ? [id, link] : [id];
+        link = t && t.link_id,
+        sid = t && t.split_id;
+      const keys = [id].concat(link ? [link] : [], sid ? [sid] : []);
       setHidden(h => new Set([...h, ...keys]));
       say('Deleted');
       rpc('deleteTransaction', id).then(res => {
@@ -5802,6 +6028,77 @@ function App() {
         say('⚠️ Not deleted: ' + String(e), 4000);
       });
       return Promise.resolve();
+    },
+    /**
+     * Chia nhỏ khoản chi (SPEC_SPLIT). p: {split_id, id, start, days, total, type, category, note, wallet}.
+     * Khoản mới: hiện ngay các phần, gửi ở nền qua hàng chờ (như thêm giao dịch). Chia giao dịch đang có / sửa nhóm / gộp lại (days = 1):
+     * chờ server trả rồi mới đóng màn hình (như sửa giao dịch). split_id luôn do app tạo → gửi lại không sinh trùng.
+     */
+    saveSplit: p => {
+      const base = {
+        wallet: DEFAULT_WALLET,
+        note: '',
+        recurring_id: '',
+        link_id: '',
+        type: p.type,
+        category: p.category,
+        status: 'posted',
+        source: 'manual'
+      };
+      if (!p.split_id && !p.id) {
+        const sid = newClientId('s'),
+          now = new Date().toISOString();
+        const rows = splitPlan(p.total, p.days, p.start).map((x, k) => ({
+          ...base,
+          note: p.note,
+          wallet: p.wallet,
+          id: sid + '_' + k,
+          split_id: sid,
+          date: x.date,
+          amount: x.amount,
+          created_at: now
+        }));
+        say('Saving ' + fmt(p.total) + ' · split ' + p.days + ' days…');
+        enqueue({
+          key: sid,
+          kind: 'split',
+          payload: {
+            ...p,
+            split_id: sid
+          },
+          rows,
+          state: 'sending'
+        });
+        return Promise.resolve();
+      }
+      const sid = p.split_id || newClientId('s');
+      return rpc('saveSplit', {
+        ...p,
+        split_id: sid
+      }).then(res => {
+        seen(res.version);
+        patchLocal(list => {
+          const old = list.find(x => x.id === p.id) || {},
+            got = new Set(res.rows.map(r => r.id));
+          const rest = list.filter(x => x.split_id !== sid && x.id !== p.id && !got.has(x.id));
+          return rest.concat(res.rows.map(r => ({
+            ...base,
+            created_at: old.created_at || new Date().toISOString(),
+            ...(r.id === old.id ? {
+              source: old.source || 'manual',
+              recurring_id: old.recurring_id || ''
+            } : {}),
+            note: p.note,
+            wallet: p.wallet,
+            id: r.id,
+            date: r.date,
+            amount: r.amount,
+            split_id: res.split_id
+          })));
+        });
+        say(p.days > 1 ? 'Split ' + fmt(p.total) + ' · ' + p.days + ' days' : 'Updated');
+        load().catch(() => {});
+      });
     },
     // Chuyển tiền mới: hiện ngay 2 dòng (ra/vào), gửi ở nền qua hàng chờ. Sửa cặp cũ: cập nhật ngay, gửi ở nền.
     saveTransfer: p => {
@@ -5924,7 +6221,7 @@ function App() {
       className: "empty"
     }, /*#__PURE__*/React.createElement("span", {
       className: "spinner"
-    }), " Loading…"));
+    }), " Loading\u2026"));
   }
   if (EMBED) {
     const cat = URLQ.get('cat');
@@ -5944,9 +6241,9 @@ function App() {
       return bad.length ? /*#__PURE__*/React.createElement("button", {
         className: "qa-sync red",
         onClick: () => bad.forEach(send)
-      }, "⚠️ ", bad.length, " not saved · Retry") : /*#__PURE__*/React.createElement("div", {
+      }, "\u26A0\uFE0F ", bad.length, " not saved \xB7 Retry") : /*#__PURE__*/React.createElement("div", {
         className: "qa-sync"
-      }, "⏳ Saving ", outbox.length, "… keep this open");
+      }, "\u23F3 Saving ", outbox.length, "\u2026 keep this open");
     })(), /*#__PURE__*/React.createElement(Toast, {
       toast: toast
     }));
