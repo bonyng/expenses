@@ -4378,7 +4378,9 @@ function AddTxSheet({
   const quickAmts = String(M.settings.quick_amounts || '').split(',').map(s => parseNum(s)).filter(Boolean);
   const isT = mode === 'transfer';
   const top = useMemo(() => isT ? [] : suggestCategories(M, mode).slice(0, 10), [M, mode]);
-  const chips = category && top.indexOf(category) < 0 ? [category].concat(top.slice(0, 9)) : top;
+  const chosen = cats.length > 1 ? cats : category ? [category] : [];
+  const extra = chosen.filter(n => top.indexOf(n) < 0);
+  const chips = extra.length ? extra.concat(top.slice(0, Math.max(0, 10 - extra.length))) : top;
   const amt = calcEval(amount); // amount là biểu thức bàn phím: "35+20×2"
   const pendingCalc = hasOp(amount);
   const isMulti = cats.length > 1 && mode === 'expense' && !editing;
@@ -4531,6 +4533,21 @@ function AddTxSheet({
     setCategory(arr[0]);
     setAuto(false);
     setPicker(false);
+    setErr('');
+  };
+  const pickChip = n => {
+    if (editing || mode !== 'expense' || split > 1) return pick(n);
+    const cur = auto ? [] : chosen;
+    let next;
+    if (cur.includes(n)) next = cur.filter(x => x !== n);else if (cur.length >= MULTI_MAX) {
+      setErr('Max ' + MULTI_MAX + ' categories');
+      return;
+    } else next = cur.concat([n]);
+    if (next.length > 1) return pickMulti(next);
+    if (next.length === 1) return pick(next[0]);
+    setCats([]);
+    setCategory('');
+    setAuto(false);
     setErr('');
   };
   const pick = (n, t) => {
@@ -4704,7 +4721,7 @@ function AddTxSheet({
     }, chips.map(n => /*#__PURE__*/React.createElement("button", {
       key: n,
       className: (isMulti ? cats.includes(n) : category === n) ? 'on' : '',
-      onClick: () => pick(n)
+      onClick: () => pickChip(n)
     }, /*#__PURE__*/React.createElement("span", {
       className: "ci"
     }, M.icon(n)), /*#__PURE__*/React.createElement("span", {
@@ -4756,10 +4773,7 @@ function AddTxSheet({
       type: isT ? 'expense' : mode,
       value: category,
       onClose: () => setPicker(false),
-      onPick: (n, t) => pick(n, t),
-      canMulti: canMulti,
-      values: isMulti ? cats : null,
-      onPickMulti: pickMulti
+      onPick: (n, t) => pick(n, t)
     }));
   }
   return /*#__PURE__*/React.createElement(Sheet, {
@@ -4847,7 +4861,7 @@ function AddTxSheet({
   }, chips.map(n => /*#__PURE__*/React.createElement("button", {
     key: n,
     className: (isMulti ? cats.includes(n) : category === n) ? 'on' : '',
-    onClick: () => pick(n)
+    onClick: () => pickChip(n)
   }, /*#__PURE__*/React.createElement("span", {
     className: "ci"
   }, M.icon(n)), /*#__PURE__*/React.createElement("span", {
@@ -4965,12 +4979,6 @@ function AddTxSheet({
     type: isT ? 'expense' : mode,
     value: category,
     onClose: () => setPicker(false),
-    canMulti: canMulti,
-    values: isMulti ? cats : null,
-    onPickMulti: arr => {
-      pickMulti(arr);
-      if (!amt) setKp(true);
-    },
     onPick: (n, t) => {
       pick(n, t);
       if (!amt) setKp(true);
