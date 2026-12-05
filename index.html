@@ -387,6 +387,12 @@ body.embed .toast { top: calc(max(env(safe-area-inset-top), 20px) + 54px); botto
 .mlrow .split-chips input.split-in.on { color: var(--green); }
 .split-sum { margin-top: 8px; line-height: 1.45; }
 
+/* Chọn nhiều nhóm để chia đều (SPEC_MULTICAT) */
+.cs-check { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--muted); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; color: #fff; flex: none; }
+.cs-check.on { background: var(--green); border-color: var(--green); }
+.cs-multi { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+.cs-multi .btn.sm { width: auto; padding: 8px 18px; margin: 0; }
+
 </style>
 </head>
 <body>
@@ -682,6 +688,7 @@ const SPLIT_MAX = 90;
  * Mỗi phần là số nghìn chẵn; phần lẻ cộng 1 vào các ngày đầu, phần thập phân (nếu có) vào ngày đầu → tổng luôn = total.
  * Mỗi phần phải ≥ 1 → không chia được thì trả null. Server (splitPlan_ trong Code.gs) dùng đúng thuật toán này.
  */
+const MULTI_MAX = 5; // số nhóm tối đa khi chia đều 1 khoản (SPEC_MULTICAT)
 function splitPlan(total, days, start) {
   const c = Math.round(Number(total) * 100),
     n = Math.floor(Number(days));
@@ -4188,9 +4195,24 @@ function CategorySelect({
   type,
   value,
   onPick,
-  onClose
+  onClose,
+  canMulti,
+  values,
+  onPickMulti
 }) {
   const [tab, setTab] = useState(type || 'expense');
+  // Chọn nhiều nhóm để chia đều (SPEC_MULTICAT): chỉ Expense, 2–5 nhóm.
+  const [multi, setMulti] = useState(!!(canMulti && values && values.length > 1));
+  const [sel, setSel] = useState(values && values.length > 1 ? values : value ? [value] : []);
+  const isOn = n => multi ? sel.includes(n) : value === n;
+  const tap = n => {
+    if (!multi) return onPick(n, tab);
+    setSel(s => s.includes(n) ? s.filter(x => x !== n) : s.length >= MULTI_MAX ? s : s.concat([n]));
+  };
+  const toggleMulti = () => {
+    setMulti(m => !m);
+    setTab('expense');
+  };
   const [q, setQ] = useState('');
   const top = useMemo(() => suggestCategories(M, tab).slice(0, 8), [M, tab]);
   const fq = fold(q);
@@ -4198,15 +4220,17 @@ function CategorySelect({
   const parents = M.cats.filter(c => c.type === tab && !c.parent && c.active !== false && ![CAT_ADJUST, CAT_TRANSFER_OUT, CAT_TRANSFER_IN].includes(c.name)).sort((a, b) => a.sort - b.sort);
   const row = (n, child, last) => /*#__PURE__*/React.createElement("div", {
     key: n,
-    className: 'cs-row' + (child ? ' child' : '') + (last ? ' last' : '') + (value === n ? ' on' : ''),
-    onClick: () => onPick(n, tab)
+    className: 'cs-row' + (child ? ' child' : '') + (last ? ' last' : '') + (isOn(n) ? ' on' : ''),
+    onClick: () => tap(n)
   }, child && /*#__PURE__*/React.createElement("span", {
     className: "cs-tree"
   }), /*#__PURE__*/React.createElement("div", {
     className: "ic"
   }, M.icon(n)), /*#__PURE__*/React.createElement("span", {
     className: "grow"
-  }, M.disp(n)), value === n && /*#__PURE__*/React.createElement("span", {
+  }, M.disp(n)), multi ? /*#__PURE__*/React.createElement("span", {
+    className: 'cs-check' + (isOn(n) ? ' on' : '')
+  }, isOn(n) ? '✓' : '') : isOn(n) && /*#__PURE__*/React.createElement("span", {
     className: "green"
   }, "\u2713"));
   return /*#__PURE__*/React.createElement("div", {
@@ -4218,11 +4242,22 @@ function CategorySelect({
     onClick: onClose
   }, "\u2039 Back"), /*#__PURE__*/React.createElement("div", {
     className: "ttl"
-  }, "Select category"), /*#__PURE__*/React.createElement("div", {
+  }, multi ? 'Select ' + sel.length + '/' + MULTI_MAX : 'Select category'), canMulti ? /*#__PURE__*/React.createElement("button", {
+    className: 'txt-btn' + (multi ? '' : ' muted'),
+    onClick: toggleMulti
+  }, multi ? 'Single' : 'Multiple') : /*#__PURE__*/React.createElement("div", {
     style: {
       minWidth: 52
     }
-  })), /*#__PURE__*/React.createElement("div", {
+  })), multi && /*#__PURE__*/React.createElement("div", {
+    className: "cs-multi"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "small muted grow"
+  }, sel.length < 2 ? 'Pick 2–' + MULTI_MAX + ' categories to split equally' : sel.map(n => M.disp(n)).join(' + ')), /*#__PURE__*/React.createElement("button", {
+    className: "btn sm",
+    disabled: sel.length < 2,
+    onClick: () => onPickMulti(sel)
+  }, "Done")), !multi && /*#__PURE__*/React.createElement("div", {
     className: "seg",
     style: {
       marginTop: 0
@@ -4249,8 +4284,8 @@ function CategorySelect({
     }
   }, top.map(n => /*#__PURE__*/React.createElement("button", {
     key: n,
-    className: value === n ? 'on' : '',
-    onClick: () => onPick(n, tab)
+    className: isOn(n) ? 'on' : '',
+    onClick: () => tap(n)
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic"
   }, M.icon(n)), /*#__PURE__*/React.createElement("span", {
@@ -4307,6 +4342,7 @@ function AddTxSheet({
   const [mode, setMode] = useState(pair || tx && tx.transfer ? 'transfer' : tx && tx.type ? tx.type : 'expense');
   const [amount, setAmount] = useState(g0 ? String(g0.splitTotal) : tx && tx.amount ? String(tx.amount) : '');
   const [category, setCategory] = useState(tx && tx.category && !pair ? tx.category : '');
+  const [cats, setCats] = useState([]); // ≥2 nhóm = chia đều (SPEC_MULTICAT)
   const [auto, setAuto] = useState(false); // nhóm đang là đoán tự động theo số tiền
   const [note, setNote] = useState(tx ? tx.note || '' : '');
   const [date, setDate] = useState(g0 ? g0.date : tx && tx.date ? tx.date : M.today);
@@ -4345,8 +4381,17 @@ function AddTxSheet({
   const chips = category && top.indexOf(category) < 0 ? [category].concat(top.slice(0, 9)) : top;
   const amt = calcEval(amount); // amount là biểu thức bàn phím: "35+20×2"
   const pendingCalc = hasOp(amount);
-  const ready = amt > 0 && (isT ? from && to && from !== to : !!category);
-  const days = mode === 'expense' ? split : 1; // chỉ chia khoản chi
+  const isMulti = cats.length > 1 && mode === 'expense' && !editing;
+  const canMulti = !editing && mode === 'expense' && split === 1;
+  const ready = amt > 0 && (isT ? from && to && from !== to : isMulti || !!category);
+  const days = mode === 'expense' && !isMulti ? split : 1; // chỉ chia khoản chi
+  const multiPlan = isMulti && amt > 0 ? splitPlan(amt, cats.length, date) : null;
+  const multiInfo = multiPlan && (() => {
+    const a = multiPlan.map(x => x.amount),
+      lo = Math.min(...a),
+      hi = Math.max(...a);
+    return (lo === hi ? fmt(lo) : fmt(hi) + '/' + fmt(lo)) + ' each';
+  })();
   const plan = days > 1 && amt > 0 ? splitPlan(amt, days, date) : null;
   const onQuick = v => {
     setQuick(v);
@@ -4404,6 +4449,26 @@ function AddTxSheet({
       });
       return;
     }
+    if (isMulti) {
+      if (!multiPlan) {
+        setErr('Amount too small to split');
+        return;
+      }
+      setBusy(true);
+      setErr('');
+      Promise.all(cats.map((c, k) => ctx.saveTx({
+        date,
+        type: 'expense',
+        category: c,
+        amount: multiPlan[k].amount,
+        note: note.trim(),
+        wallet
+      }))).then(onClose).catch(e => {
+        setErr(String(e));
+        setBusy(false);
+      });
+      return;
+    }
     if (!category) {
       setKp(false);
       if (!top.length) setPicker(true);else setErr('Choose a category');
@@ -4451,7 +4516,7 @@ function AddTxSheet({
   };
   // Đoán nhóm theo số tiền khi chưa chọn tay
   useEffect(() => {
-    if (editing || isT || category && !auto) return;
+    if (editing || isT || cats.length > 1 || category && !auto) return;
     const c = predictByAmount(M, mode, amt);
     if (c) {
       setCategory(c);
@@ -4461,7 +4526,15 @@ function AddTxSheet({
       setAuto(false);
     }
   }, [amount]);
+  const pickMulti = arr => {
+    setCats(arr);
+    setCategory(arr[0]);
+    setAuto(false);
+    setPicker(false);
+    setErr('');
+  };
   const pick = (n, t) => {
+    setCats([]);
     setCategory(n);
     setAuto(false);
     if (t) setMode(t);
@@ -4472,6 +4545,7 @@ function AddTxSheet({
     if (m === mode) return;
     setMode(m);
     setErr('');
+    if (m !== 'expense') setCats([]);
     if (m !== 'transfer' && category && M.catBy[category] && M.catBy[category].type !== m) {
       setCategory('');
       setAuto(false);
@@ -4750,9 +4824,14 @@ function AddTxSheet({
     }
   }, /*#__PURE__*/React.createElement("div", {
     className: "ic"
-  }, category ? M.icon(category) : '❔'), /*#__PURE__*/React.createElement("span", {
+  }, isMulti ? '➗' : category ? M.icon(category) : '❔'), /*#__PURE__*/React.createElement("span", {
     className: 'grow ml-big' + (category ? '' : ' muted')
-  }, category ? M.disp(category) : 'Select category', auto && /*#__PURE__*/React.createElement("span", {
+  }, isMulti ? /*#__PURE__*/React.createElement(React.Fragment, null, cats.map(n => M.disp(n)).join(' + '), /*#__PURE__*/React.createElement("span", {
+    className: "small muted",
+    style: {
+      display: 'block'
+    }
+  }, multiInfo || (amt > 0 ? 'Amount too small to split' : 'Split equally'))) : category ? M.disp(category) : 'Select category', auto && /*#__PURE__*/React.createElement("span", {
     className: "pill g",
     style: {
       marginLeft: 8,
@@ -4764,7 +4843,7 @@ function AddTxSheet({
     className: "catchips"
   }, chips.map(n => /*#__PURE__*/React.createElement("button", {
     key: n,
-    className: category === n ? 'on' : '',
+    className: (isMulti ? cats.includes(n) : category === n) ? 'on' : '',
     onClick: () => pick(n)
   }, /*#__PURE__*/React.createElement("span", {
     className: "ci"
@@ -4811,7 +4890,7 @@ function AddTxSheet({
   }, "Today"), /*#__PURE__*/React.createElement("button", {
     className: 'chip' + (date === yesterday ? ' on' : ''),
     onClick: () => setDate(yesterday)
-  }, "Yesterday")), mode === 'expense' && /*#__PURE__*/React.createElement("div", {
+  }, "Yesterday")), mode === 'expense' && !isMulti && /*#__PURE__*/React.createElement("div", {
     className: "mlrow split"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ml-ic"
@@ -4883,6 +4962,12 @@ function AddTxSheet({
     type: isT ? 'expense' : mode,
     value: category,
     onClose: () => setPicker(false),
+    canMulti: canMulti,
+    values: isMulti ? cats : null,
+    onPickMulti: arr => {
+      pickMulti(arr);
+      if (!amt) setKp(true);
+    },
     onPick: (n, t) => {
       pick(n, t);
       if (!amt) setKp(true);
