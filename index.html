@@ -4689,9 +4689,9 @@ function AddTxSheet({
       onClick: () => setPicker(true)
     }, /*#__PURE__*/React.createElement("div", {
       className: "ic sm"
-    }, category ? M.icon(category) : '❔'), /*#__PURE__*/React.createElement("span", {
-      className: 'grow t1' + (category ? '' : ' muted')
-    }, category ? M.disp(category) : 'Select category', auto && /*#__PURE__*/React.createElement("span", {
+    }, isMulti ? '➗' : category ? M.icon(category) : '❔'), /*#__PURE__*/React.createElement("span", {
+      className: 'grow t1 ellipsis' + (category ? '' : ' muted')
+    }, isMulti ? cats.map(n => M.disp(n)).join(' + ') + ' · ' + (multiInfo || 'too small') : category ? M.disp(category) : 'Select category', auto && /*#__PURE__*/React.createElement("span", {
       className: "pill g",
       style: {
         marginLeft: 8,
@@ -4703,7 +4703,7 @@ function AddTxSheet({
       className: "catchips one"
     }, chips.map(n => /*#__PURE__*/React.createElement("button", {
       key: n,
-      className: category === n ? 'on' : '',
+      className: (isMulti ? cats.includes(n) : category === n) ? 'on' : '',
       onClick: () => pick(n)
     }, /*#__PURE__*/React.createElement("span", {
       className: "ci"
@@ -4756,7 +4756,10 @@ function AddTxSheet({
       type: isT ? 'expense' : mode,
       value: category,
       onClose: () => setPicker(false),
-      onPick: (n, t) => pick(n, t)
+      onPick: (n, t) => pick(n, t),
+      canMulti: canMulti,
+      values: isMulti ? cats : null,
+      onPickMulti: pickMulti
     }));
   }
   return /*#__PURE__*/React.createElement(Sheet, {
