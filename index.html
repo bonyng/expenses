@@ -5877,7 +5877,14 @@ function App() {
   }, [outbox]);
 
   // Gửi 1 mục trong hàng chờ. id do app tạo nên gửi lại bao nhiêu lần cũng không trùng.
+  // Gửi lần lượt từng giao dịch (không song song): 2 lệnh lưu tới server cùng lúc từng chỉ ghi được 1 dòng (chia nhiều nhóm, 05/12/2026).
+  const sendChain = useRef(Promise.resolve());
   const send = item => {
+    const r = sendChain.current.then(() => sendNow(item));
+    sendChain.current = r.catch(() => {});
+    return r;
+  };
+  const sendNow = item => {
     setOutbox(o => o.map(x => x.key === item.key ? {
       ...x,
       state: 'sending'
