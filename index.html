@@ -4203,7 +4203,7 @@ function CategorySelect({
 }) {
   const [tab, setTab] = useState(type || 'expense');
   // Chọn nhiều nhóm để chia đều (SPEC_MULTICAT): ô tích luôn hiện ở tab Expense. Bấm tên = chọn 1 nhóm như cũ; bấm ô tích = chọn nhiều rồi Done.
-  const [sel, setSel] = useState(values && values.length > 1 ? values : []);
+  const [sel, setSel] = useState(values && values.length > 1 ? values : value && canMulti ? [value] : []);
   const [touched, setTouched] = useState(false);
   const multi = canMulti && tab === 'expense';
   const tick = (e, n) => {
@@ -4249,7 +4249,7 @@ function CategorySelect({
     style: {
       minWidth: 52
     }
-  })), multi && (touched || sel.length > 0) && /*#__PURE__*/React.createElement("div", {
+  })), multi && (touched || sel.length > 1) && /*#__PURE__*/React.createElement("div", {
     className: "cs-multi"
   }, /*#__PURE__*/React.createElement("span", {
     className: "small muted grow"
@@ -4537,12 +4537,13 @@ function AddTxSheet({
   };
   const pickChip = n => {
     if (editing || mode !== 'expense' || split > 1) return pick(n);
-    const cur = auto ? [] : chosen;
+    const cur = chosen; // tính cả nhóm app tự đoán (auto): bấm thêm chip là cộng vào, không thay
     let next;
     if (cur.includes(n)) next = cur.filter(x => x !== n);else if (cur.length >= MULTI_MAX) {
       setErr('Max ' + MULTI_MAX + ' categories');
       return;
     } else next = cur.concat([n]);
+    if (auto) setAuto(false);
     if (next.length > 1) return pickMulti(next);
     if (next.length === 1) return pick(next[0]);
     setCats([]);
