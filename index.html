@@ -28,18 +28,19 @@
 <meta name="theme-color" content="#0E0E0F" />
 <script>
 (function () {
-  var API = "https://script.google.com/macros/s/AKfycbxfGJti6JuILSU_NeaFb5ATQPU5L00tY8uenZQFFT7xtukQqA0fZhBnu2mZI5crjE16/exec", KEY = 'exp_key';
+  var API = "https://script.google.com/macros/s/AKfycbxfGJti6JuILSU_NeaFb5ATQPU5L00tY8uenZQFFT7xtukQqA0fZhBnu2mZI5crjE16/exec", KEY = 'exp_key', SHARED = false;
   function getKey() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
   function askKey() {
     var k = prompt('Enter your access key');
     if (k && k.trim()) { try { localStorage.setItem(KEY, k.trim()); } catch (e) {} location.reload(); }
   }
-  var READ_ONLY = ['getBootstrap', 'getVersion', 'widgetSummary'];   // lệnh ghi không gọi lại (tránh lưu trùng)
+  var READ_ONLY = ['getBootstrap', 'getVersion', 'widgetSummary', 'getSharedBootstrap', 'getSharedVersion'];   // lệnh ghi không gọi lại (tránh lưu trùng)
   // Lệnh ghi gửi lại nhiều lần vẫn cho cùng kết quả → được gọi lại như lệnh đọc:
   // sửa/xoá theo id, thêm mới có id do app tạo (newId/newLink — server bỏ qua nếu đã có).
   function retryable(fn, args) {
     var a = (args && args[0]) || {};
-    if (READ_ONLY.indexOf(fn) >= 0 || fn === 'deleteTransaction') return true;
+    if (READ_ONLY.indexOf(fn) >= 0 || fn === 'deleteTransaction' || fn === 'deleteSharedTx') return true;
+    if (fn === 'saveSharedTx') return !!(a.id || a.newId);
     if (fn === 'saveTransaction') return !!(a.id || a.newId);
     if (fn === 'saveSplit') return !!a.split_id;   // split_id do app tạo, server chia lại tại chỗ → gửi lại không trùng
     return fn === 'saveTransfer' && !!(a.link_id || a.newLink);
@@ -69,7 +70,11 @@
       if (p === 'withFailureHandler') return function (f) { return runner(ok, f); };
       return function () {
         call(p, [].slice.call(arguments)).then(function (res) {
-          if (res && res.error === 'Unauthorized') { askKey(); if (fail) fail('Access key required'); return; }
+          if (res && res.error === 'Unauthorized') {
+            // Màn partner: nếu đã có khoá mà bị từ chối → để app hiện hộp dán khoá mới; chưa có khoá → hỏi bằng prompt.
+            if (SHARED && getKey()) { if (fail) fail('Unauthorized'); return; }
+            askKey(); if (fail) fail('Access key required'); return;
+          }
           if (!res || res.service === 'expense-api') { if (fail) fail('Unexpected API response'); return; }
           if (ok) ok(res);
         }).catch(function (e) { if (fail) fail('Network error: ' + (e && e.message || e)); });
@@ -394,6 +399,43 @@ body.embed .toast { top: calc(max(env(safe-area-inset-top), 20px) + 54px); botto
 .cs-multi { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
 .cs-multi .btn.sm { width: auto; padding: 8px 18px; margin: 0; }
 
+/* Shared wallet — owner */
+.sh-badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .3px; vertical-align: 2px; background: rgba(255, 105, 150, .16); color: #FF6F9C; }
+.by-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; background: var(--card2); color: var(--muted); vertical-align: 1px; }
+.sh-bar { position: relative; display: flex; height: 8px; border-radius: 99px; background: var(--card2); margin: 12px 0 10px; overflow: visible; }
+.sh-bar i { display: block; height: 100%; }
+.sh-bar i.p { background: #FF6F9C; border-radius: 99px 0 0 99px; }
+.sh-bar i.m { background: var(--blue); border-radius: 0 99px 99px 0; }
+.sh-bar .tick { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 2px; }
+.sh-line { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.sh-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.sh-dot.p { background: #FF6F9C; } .sh-dot.m { background: var(--blue); }
+.sh-pct { min-width: 46px; text-align: right; font-weight: 600; }
+.sh-tgt { min-width: 74px; text-align: right; }
+.sh-need { margin-top: 8px; padding: 9px 12px; border-radius: 12px; font-weight: 600; font-size: 14px; }
+.sh-need.a { background: var(--amber-bg); color: var(--amber); }
+.sh-need.g { background: var(--green-bg); color: var(--green); }
+.sh-other { margin-top: 10px; line-height: 1.5; }
+.sh-round { border-bottom: 1px solid var(--line); }
+.sh-round:last-child { border-bottom: 0; }
+.sh-rhead { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+.sh-rn { width: 30px; font-weight: 700; color: var(--muted); }
+.sh-lines { padding: 0 16px 14px 56px; }
+.sh-l { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 14px; }
+.btn.sm { width: auto; padding: 8px 18px; font-size: 14px; }
+.sh-form { padding: 14px; }
+.sh-h { font-weight: 700; font-size: 13px; margin: 14px 0 6px; }
+.sh-h:first-child { margin-top: 0; }
+.sh-two { display: flex; align-items: flex-end; gap: 10px; }
+.sh-two label { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sh-two input { background: var(--card2); border: 0; outline: none; border-radius: 10px; padding: 10px 12px; font-size: 16px; text-align: right; width: 100%; min-width: 0; }
+.sh-cats { display: flex; flex-wrap: wrap; gap: 8px; }
+.sh-key { margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--card2); line-height: 1.5; }
+.sh-key .sh-h { margin-top: 0; }
+.sh-key a.link { display: block; margin-top: 8px; }
+.sh-match { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; margin-top: 8px; padding: 12px 14px; border-radius: 14px; background: rgba(255, 105, 150, .12); border: 1px solid rgba(255, 105, 150, .35); color: var(--text); }
+.sh-match:disabled { opacity: .5; }
+
 </style>
 </head>
 <body>
@@ -480,7 +522,7 @@ const IS_SNAPSHOT = !!window.__SNAPSHOT__;
 function rpc(fn, payload) {
   return new Promise((resolve, reject) => {
     if (IS_SNAPSHOT) {
-      resolve(fn === 'getBootstrap' ? window.__SNAPSHOT__ : {
+      resolve(fn === 'getBootstrap' ? window.__SNAPSHOT__ : fn === 'getSharedBootstrap' && window.__SHARED_STUB__ ? window.__SHARED_STUB__ : {
         __ok: true
       });
       return;
@@ -655,7 +697,8 @@ function buildModel(boot, today, outbox, hidden) {
     settings: boot.settings || {},
     sync,
     syncKey,
-    splits
+    splits,
+    sharedWallet: (wallets.find(w => isTrue(w.shared)) || {}).name || ''
   };
 }
 const DEFAULT_WALLET = 'Cash';
@@ -663,6 +706,37 @@ const BUDGET_START = '2026-10'; // tháng đầu tiên có ngân sách (đặt 0
 const CAT_ADJUST = 'Điều chỉnh số dư';
 const CAT_TRANSFER_OUT = 'Tiền chuyển đi';
 const CAT_TRANSFER_IN = 'Tiền chuyển đến';
+// Ví chung với người yêu (docs/SPEC_SHARED_WALLET.md): nhóm hệ thống do server tạo.
+const CAT_CONTRIB = 'Đóng quỹ chung'; // hiển thị "Partner contribution"
+const CAT_LOVER = 'Người yêu'; // hiển thị "Lover" (nhóm fixed)
+const CAT_REFUND = 'Hoàn quỹ chung'; // hiển thị "Lover refund"
+const isTrue = v => v === true || String(v).toUpperCase() === 'TRUE';
+const parseJsonSafe = (s, d) => {
+  try {
+    const v = JSON.parse(s);
+    return v == null ? d : v;
+  } catch (e) {
+    return d;
+  }
+};
+/** Tỉ lệ đang áp (mục mới nhất trong settings.shared_ratio) → {partner, me}. */
+function sharedRatio(M) {
+  const h = parseJsonSafe(M.settings.shared_ratio, []);
+  const r = Array.isArray(h) && h.length ? h[h.length - 1] : null;
+  return {
+    partner: Number(r && r.partner) || 62,
+    me: Number(r && r.me) || 38
+  };
+}
+const sharedLabels = M => ({
+  owner: String(M.settings.shared_owner_label || '') || 'Bình',
+  partner: String(M.settings.shared_partner_label || '') || 'Partner'
+});
+/** Phần tương ứng của chủ khi người yêu đóng x: x × me / partner, làm tròn nghìn. */
+const matchShare = (M, x) => {
+  const r = sharedRatio(M);
+  return Math.round(x * r.me / r.partner);
+};
 const signed = t => t.type === 'income' ? t.amount : -t.amount;
 const sumBy = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
 const isTransfer = t => !!t.link_id;
@@ -762,7 +836,14 @@ function monthTx(M, ym) {
 }
 /** Giao dịch tính vào báo cáo/ngân sách: bỏ nhóm exclude và ví không thuộc Total (vd ví giữ hộ Mom) — giống bộ lọc Total ở Transactions. */
 function reportable(M, list) {
-  return list.filter(t => !M.excluded(t.category) && M.inTotal.has(t.wallet));
+  // Rút quỹ chung (thu 'Hoàn quỹ chung' ở ví Total) = chi ÂM nhóm 'Người yêu' → trừ vào chi Lover ở budget/report/forecast.
+  return list.filter(t => !M.excluded(t.category) && M.inTotal.has(t.wallet)).map(t => t.category === CAT_REFUND && t.type === 'income' ? {
+    ...t,
+    type: 'expense',
+    category: CAT_LOVER,
+    amount: -t.amount,
+    refund: true
+  } : t);
 }
 
 /**
@@ -1053,7 +1134,7 @@ function periodReport(M, period, until) {
   const parts = type => Object.keys(by[type]).map(k => ({
     k,
     v: by[type][k]
-  })).sort((a, b) => b.v - a.v);
+  })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
   const income = sumBy(list.filter(t => t.type === 'income'), t => t.amount);
   const expense = sumBy(list.filter(t => t.type === 'expense'), t => t.amount);
   const tym = ymOf(M.today);
@@ -1858,7 +1939,9 @@ function TxRow({
     className: "grow"
   }, /*#__PURE__*/React.createElement("div", {
     className: "t1 ellipsis"
-  }, title), st === 'failed' ? /*#__PURE__*/React.createElement("div", {
+  }, title, t.created_by === 'partner' && /*#__PURE__*/React.createElement("span", {
+    className: "by-tag"
+  }, sharedLabels(M).partner)), st === 'failed' ? /*#__PURE__*/React.createElement("div", {
     className: "t2 ellipsis red"
   }, "\u26A0\uFE0F Not saved \xB7 tap to retry") : st === 'sending' ? /*#__PURE__*/React.createElement("div", {
     className: "t2 ellipsis"
@@ -3293,7 +3376,9 @@ function WalletsPage({
     className: "grow"
   }, /*#__PURE__*/React.createElement("div", {
     className: "t1 ellipsis"
-  }, w.name), /*#__PURE__*/React.createElement("div", {
+  }, w.name, isTrue(w.shared) && /*#__PURE__*/React.createElement("span", {
+    className: "sh-badge"
+  }, "Shared")), /*#__PURE__*/React.createElement("div", {
     className: "t2"
   }, [w.kind === 'savings' ? 'Savings wallet' : 'Basic wallet', w.exclude_total && 'not in total', w.active === false && 'archived'].filter(Boolean).join(' · '))), /*#__PURE__*/React.createElement("div", {
     className: "amt num"
@@ -3362,6 +3447,7 @@ function WalletDetail({
     opening_balance: 0
   };
   const bal = balanceAt(M, null, name);
+  const isShared = isTrue(w.shared);
   const list = monthTx(M, ym).filter(t => t.wallet === name);
   const inc = sumBy(list.filter(t => t.type === 'income'), t => t.amount),
     exp = sumBy(list.filter(t => t.type === 'expense'), t => t.amount);
@@ -3383,7 +3469,9 @@ function WalletDetail({
     }
   }, w.icon), /*#__PURE__*/React.createElement("div", {
     className: "muted small"
-  }, w.kind === 'savings' ? 'Savings wallet' : 'Wallet', " balance"), /*#__PURE__*/React.createElement("div", {
+  }, isShared ? 'Shared wallet' : w.kind === 'savings' ? 'Savings wallet' : 'Wallet', " balance", isShared && /*#__PURE__*/React.createElement("span", {
+    className: "sh-badge"
+  }, "Shared")), /*#__PURE__*/React.createElement("div", {
     className: "big num"
   }, fmt(bal)), /*#__PURE__*/React.createElement("div", {
     className: "wbtns"
@@ -3397,7 +3485,10 @@ function WalletDetail({
     })
   }, /*#__PURE__*/React.createElement("span", null, "\uFF0B"), "Add"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setEdit(true)
-  }, /*#__PURE__*/React.createElement("span", null, "\u270F\uFE0F"), "Edit"))), /*#__PURE__*/React.createElement(MonthSwitch, {
+  }, /*#__PURE__*/React.createElement("span", null, "\u270F\uFE0F"), "Edit"))), isShared && /*#__PURE__*/React.createElement(SharedPanel, {
+    M: M,
+    ctx: ctx
+  }), /*#__PURE__*/React.createElement(MonthSwitch, {
     ym: ym,
     setYm: setYm,
     today: M.today
@@ -3452,6 +3543,234 @@ function WalletDetail({
     wallet: name,
     onClose: () => setAdjust(false)
   }));
+}
+const dmOf = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '';
+const pct1 = v => (Math.round(v * 10) / 10).toString().replace(/\.0$/, '') + '%';
+
+/** Dữ liệu ví chung từ server (getSharedBootstrap); tải lại khi dữ liệu app đổi. */
+function useShared(M) {
+  const [S, setS] = useState(null);
+  const [err, setErr] = useState('');
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let dead = false;
+    rpc('getSharedBootstrap').then(r => {
+      if (!dead) {
+        setS(r);
+        setErr('');
+      }
+    }).catch(e => {
+      if (!dead) setErr(String(e));
+    });
+    return () => {
+      dead = true;
+    };
+  }, [M.boot.version, n]);
+  return [S, err, () => setN(x => x + 1)];
+}
+
+/** Màn chi tiết ví chung: thẻ đóng góp + lịch sử đợt đóng (SPEC_SHARED_WALLET §2, §2b). */
+function SharedPanel({
+  M,
+  ctx
+}) {
+  const [S, err, refresh] = useShared(M);
+  if (err && !S) return /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "small red"
+  }, "Could not load shared wallet: ", err), /*#__PURE__*/React.createElement("button", {
+    className: "btn ghost",
+    style: {
+      marginTop: 8
+    },
+    onClick: refresh
+  }, "Retry"));
+  if (!S) return /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "spinner"
+  }), " Loading shared wallet\u2026"));
+  if (!S.enabled) return null;
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(SharedCard, {
+    S: S
+  }), /*#__PURE__*/React.createElement(SharedRounds, {
+    M: M,
+    ctx: ctx,
+    S: S,
+    refresh: refresh
+  }));
+}
+function SharedCard({
+  S
+}) {
+  const sm = S.summary,
+    L = S.labels,
+    r = S.ratio;
+  const tot = sm.partner + sm.me,
+    rs = r.partner + r.me;
+  const tP = r.partner / rs * 100,
+    tM = r.me / rs * 100;
+  const pP = tot > 0 ? sm.partner / tot * 100 : 0,
+    pM = tot > 0 ? sm.me / tot * 100 : 0;
+  const line = (label, v, p, t, cls) => /*#__PURE__*/React.createElement("div", {
+    className: "sh-line"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: 'sh-dot ' + cls
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "grow t1"
+  }, label), /*#__PURE__*/React.createElement("span", {
+    className: "num"
+  }, fmt(v)), /*#__PURE__*/React.createElement("span", {
+    className: "sh-pct num"
+  }, pct1(p)), /*#__PURE__*/React.createElement("span", {
+    className: "sh-tgt muted small"
+  }, "target ", pct1(t)));
+  const needWho = sm.need.me >= 1 ? 'me' : sm.need.partner >= 1 ? 'partner' : '';
+  return /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "between"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, "Fund balance"), /*#__PURE__*/React.createElement("span", {
+    className: "mid num"
+  }, fmt(sm.balance))), /*#__PURE__*/React.createElement("div", {
+    className: "divider"
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "between"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, "Contributed (all time)"), /*#__PURE__*/React.createElement("span", {
+    className: "num t1"
+  }, fmt(tot))), /*#__PURE__*/React.createElement("div", {
+    className: "sh-bar"
+  }, /*#__PURE__*/React.createElement("i", {
+    className: "p",
+    style: {
+      width: pP + '%'
+    }
+  }), /*#__PURE__*/React.createElement("i", {
+    className: "m",
+    style: {
+      width: pM + '%'
+    }
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "tick",
+    style: {
+      left: tP + '%'
+    },
+    title: 'Target ' + pct1(tP)
+  })), line(L.partner, sm.partner, pP, tP, 'p'), line(L.owner, sm.me, pM, tM, 'm'), /*#__PURE__*/React.createElement("div", {
+    className: 'sh-need' + (needWho ? ' a' : ' g')
+  }, needWho ? /*#__PURE__*/React.createElement(React.Fragment, null, "\u2192 ", L[needWho === 'me' ? 'owner' : 'partner'], " ", /*#__PURE__*/React.createElement("b", {
+    className: "num"
+  }, "+", fmt(sm.need[needWho])), " to reach ", pct1(needWho === 'me' ? tM : tP)) : /*#__PURE__*/React.createElement(React.Fragment, null, "\u2713 On target")), (sm.otherIn !== 0 || sm.otherOut !== 0) && /*#__PURE__*/React.createElement("div", {
+    className: "sh-other small muted"
+  }, "Other in/out: ", sm.otherIn !== 0 && /*#__PURE__*/React.createElement("span", {
+    className: "num blue"
+  }, "+", fmt(sm.otherIn)), sm.otherIn !== 0 && sm.otherOut !== 0 && ' / ', sm.otherOut !== 0 && /*#__PURE__*/React.createElement("span", {
+    className: "num red"
+  }, "\u2212", fmt(sm.otherOut)), " ", /*#__PURE__*/React.createElement("span", null, "(refunds, interest, adjustments \u2014 not contributions)")));
+}
+function SharedRounds({
+  M,
+  ctx,
+  S,
+  refresh
+}) {
+  const [open, setOpen] = useState('');
+  const [busy, setBusy] = useState('');
+  const L = S.labels,
+    sm = S.summary;
+  const who = k => L[k === 'me' ? 'owner' : 'partner'];
+  const by = b => b === 'partner' ? L.partner : L.owner;
+  const closeIt = r => {
+    if (!confirm('Close round #' + r.n + ' anyway?\n\n' + (r.short ? who(r.short.who) + ' is short ' + fmt(r.short.amount) + '. ' : '') + 'The shortfall stays in the history.')) return;
+    setBusy(r.id);
+    rpc('closeSharedRound', r.id).then(() => {
+      ctx.reload('Round closed');
+      refresh();
+    }).catch(ctx.fail).then(() => setBusy(''));
+  };
+  const status = r => r.status === 'full' ? /*#__PURE__*/React.createElement("span", {
+    className: "pill g"
+  }, "\u2713 Full") : r.status === 'covered' ? /*#__PURE__*/React.createElement("span", {
+    className: "pill g"
+  }, "\u2713 Covered") : r.status === 'closed_short' ? /*#__PURE__*/React.createElement("span", {
+    className: "pill n"
+  }, "Closed short ", fmt((r.closedShort || r.short || {}).amount || 0)) : /*#__PURE__*/React.createElement("span", {
+    className: "pill a"
+  }, "\u26A0 ", r.short ? who(r.short.who) + ' short ' + fmt(r.short.amount) : 'open');
+  const opening = sm.openPartner || sm.openMe ? /*#__PURE__*/React.createElement("div", {
+    className: "sh-round",
+    key: "r0"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sh-rhead",
+    style: {
+      cursor: 'default'
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "num sh-rn"
+  }, "#0"), /*#__PURE__*/React.createElement("div", {
+    className: "grow"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "t1"
+  }, "Opening"), /*#__PURE__*/React.createElement("div", {
+    className: "t2"
+  }, L.partner, " ", fmt(sm.openPartner), " \xB7 ", L.owner, " ", fmt(sm.openMe))), /*#__PURE__*/React.createElement("span", {
+    className: "pill n"
+  }, "Closed"))) : null;
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "sec-title"
+  }, "Contribution rounds"), /*#__PURE__*/React.createElement("div", {
+    className: "card tight"
+  }, S.rounds.map(r => /*#__PURE__*/React.createElement("div", {
+    className: "sh-round",
+    key: r.id
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sh-rhead tap",
+    onClick: () => setOpen(open === r.id ? '' : r.id)
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "num sh-rn"
+  }, "#", r.n), /*#__PURE__*/React.createElement("div", {
+    className: "grow"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "t1"
+  }, dmOf(r.date)), /*#__PURE__*/React.createElement("div", {
+    className: "t2"
+  }, L.partner, " ", fmt(r.partner), " \xB7 ", L.owner, " ", fmt(r.me))), status(r), /*#__PURE__*/React.createElement("span", {
+    className: "chev"
+  }, open === r.id ? '⌄' : '›')), open === r.id && /*#__PURE__*/React.createElement("div", {
+    className: "sh-lines"
+  }, r.lines.map((l, i) => /*#__PURE__*/React.createElement("div", {
+    className: "sh-l",
+    key: i
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "num muted"
+  }, dmOf(l.date)), /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, who(l.who), l.by !== l.who && /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, " \xB7 entered by ", by(l.by))), /*#__PURE__*/React.createElement("span", {
+    className: "num blue"
+  }, "+", fmt(l.amount)))), /*#__PURE__*/React.createElement("div", {
+    className: "small muted",
+    style: {
+      marginTop: 6
+    }
+  }, "Ratio at opening ", r.ratio.partner, "/", r.ratio.me), r.status === 'open' && /*#__PURE__*/React.createElement("button", {
+    className: "btn ghost sm",
+    disabled: busy === r.id,
+    onClick: () => closeIt(r),
+    style: {
+      marginTop: 8
+    }
+  }, busy === r.id ? '…' : 'Close anyway')))), opening, !S.rounds.length && !opening && /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "No contributions yet")));
 }
 
 /** Nhập số dư thực tế → app ghi 1 giao dịch "Điều chỉnh số dư" bằng phần chênh lệch (không tính vào báo cáo). */
@@ -3572,6 +3891,43 @@ function WalletEdit({
     active: w.active !== false
   });
   const [busy, setBusy] = useState(false);
+  // ---- Ví chung (SPEC_SHARED_WALLET §1): chỉ 1 ví được bật; ví đã sửa tên/loại khỏi Total thì khoá ----
+  const wasShared = !w.isNew && isTrue(w.shared);
+  const otherShared = !!M.sharedWallet && M.sharedWallet !== w.name;
+  const canShare = !w.isNew && !otherShared;
+  const [shOn, setShOn] = useState(wasShared);
+  const sh = useMemo(() => {
+    const r = sharedRatio(M),
+      L = sharedLabels(M);
+    const saved = parseJsonSafe(M.settings.shared_categories, null);
+    const defNames = ['Ăn uống', 'Du lịch', 'Giải trí', 'Quà tặng & Quyên góp'];
+    const pickable = M.cats.filter(c => c.type === 'expense' && !c.parent && c.active !== false && ![CAT_ADJUST, CAT_TRANSFER_OUT, CAT_LOVER].includes(c.name));
+    const names = new Set(pickable.map(c => c.name));
+    const cats = Array.isArray(saved) && saved.length ? saved.filter(n => names.has(n)) : defNames.filter(n => names.has(n));
+    return {
+      partner: String(r.partner),
+      me: String(r.me),
+      opening_me: String(Number(M.settings.shared_opening_me) || ''),
+      opening_partner: String(Number(M.settings.shared_opening_partner) || ''),
+      categories: cats,
+      owner_label: L.owner,
+      partner_label: L.partner,
+      pickable
+    };
+  }, []);
+  const [sf, setSf] = useState({
+    partner: sh.partner,
+    me: sh.me,
+    opening_me: sh.opening_me,
+    opening_partner: sh.opening_partner,
+    categories: sh.categories,
+    owner_label: sh.owner_label,
+    partner_label: sh.partner_label
+  });
+  const toggleCat = n => setSf(x => ({
+    ...x,
+    categories: x.categories.includes(n) ? x.categories.filter(c => c !== n) : x.categories.concat([n])
+  }));
   const save = () => {
     const name = f.name.trim();
     if (!name) {
@@ -3582,13 +3938,41 @@ function WalletEdit({
       ctx.fail('Wallet already exists');
       return;
     }
+    let cfg = null;
+    if (shOn) {
+      const pa = Math.round(Number(sf.partner)),
+        me = Math.round(Number(sf.me));
+      if (!(pa > 0 && me > 0)) {
+        ctx.fail('Enter the split ratio, e.g. 62 / 38');
+        return;
+      }
+      if (!sf.categories.length) {
+        ctx.fail('Pick at least one category for your partner');
+        return;
+      }
+      cfg = {
+        wallet: name,
+        enable: true,
+        partner: pa,
+        me,
+        opening_me: parseNum(sf.opening_me) || 0,
+        opening_partner: parseNum(sf.opening_partner) || 0,
+        categories: sf.categories,
+        owner_label: sf.owner_label.trim() || 'Bình',
+        partner_label: sf.partner_label.trim() || 'Partner'
+      };
+    } else if (wasShared) cfg = {
+      wallet: name,
+      enable: false
+    };
     setBusy(true);
     rpc('saveWallet', {
       ...f,
+      exclude_total: shOn ? true : f.exclude_total,
       name,
       oldName: w.isNew ? '' : w.name,
       opening_balance: parseNum(f.opening_balance) || 0
-    }).then(() => ctx.reload(w.isNew ? 'Wallet added' : 'Saved')).then(() => {
+    }).then(() => cfg ? rpc('saveSharedConfig', cfg) : null).then(() => ctx.reload(w.isNew ? 'Wallet added' : cfg && cfg.enable ? 'Shared wallet saved' : 'Saved')).then(() => {
       onClose();
       if (onRenamed) onRenamed(name);
     }).catch(e => {
@@ -3651,12 +4035,18 @@ function WalletEdit({
       textAlign: 'right'
     },
     value: f.name,
+    disabled: shOn,
     onChange: e => setF({
       ...f,
       name: e.target.value
     }),
     placeholder: "e.g. Savings"
-  })), /*#__PURE__*/React.createElement("div", {
+  })), shOn && /*#__PURE__*/React.createElement("div", {
+    className: "small muted",
+    style: {
+      margin: '-2px 4px 8px'
+    }
+  }, "A shared wallet can't be renamed or counted in your total."), /*#__PURE__*/React.createElement("div", {
     className: "chips"
   }, WALLET_ICONS.map(i => /*#__PURE__*/React.createElement("button", {
     key: i,
@@ -3687,7 +4077,139 @@ function WalletEdit({
       ...f,
       opening_balance: v
     })
-  })), bool('exclude_total', 'Exclude from total balance', f.kind === 'savings' ? 'Keep savings separate from spending money' : ''), !w.isNew && bool('active', 'Active', 'Untick to archive this wallet'), f.kind === 'savings' && /*#__PURE__*/React.createElement("div", {
+  })), shOn ? /*#__PURE__*/React.createElement("div", {
+    className: "field",
+    style: {
+      opacity: .55
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grow"
+  }, /*#__PURE__*/React.createElement("div", null, "Exclude from total balance"), /*#__PURE__*/React.createElement("div", {
+    className: "small muted"
+  }, "Always on for the shared wallet")), /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    style: {
+      flex: 'none',
+      width: 22,
+      height: 22
+    },
+    checked: true,
+    disabled: true,
+    readOnly: true
+  })) : bool('exclude_total', 'Exclude from total balance', f.kind === 'savings' ? 'Keep savings separate from spending money' : ''), !w.isNew && bool('active', 'Active', 'Untick to archive this wallet'), (canShare || wasShared) && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grow"
+  }, /*#__PURE__*/React.createElement("div", null, "Shared with partner \uD83D\uDC9E"), /*#__PURE__*/React.createElement("div", {
+    className: "small muted"
+  }, "Your partner sees only this wallet, with their own key")), /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    style: {
+      flex: 'none',
+      width: 22,
+      height: 22
+    },
+    checked: shOn,
+    onChange: e => setShOn(e.target.checked)
+  })), shOn && /*#__PURE__*/React.createElement("div", {
+    className: "card sh-form"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sh-h"
+  }, "Split ratio"), /*#__PURE__*/React.createElement("div", {
+    className: "sh-two"
+  }, /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, sf.partner_label || 'Partner'), /*#__PURE__*/React.createElement("input", {
+    className: "num",
+    inputMode: "numeric",
+    value: sf.partner,
+    onChange: e => setSf({
+      ...sf,
+      partner: e.target.value.replace(/\D/g, '').slice(0, 3)
+    })
+  })), /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, ":"), /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, sf.owner_label || 'Me'), /*#__PURE__*/React.createElement("input", {
+    className: "num",
+    inputMode: "numeric",
+    value: sf.me,
+    onChange: e => setSf({
+      ...sf,
+      me: e.target.value.replace(/\D/g, '').slice(0, 3)
+    })
+  }))), wasShared && /*#__PURE__*/React.createElement("div", {
+    className: "small muted"
+  }, "Changing the ratio applies to new rounds only."), /*#__PURE__*/React.createElement("div", {
+    className: "sh-h"
+  }, "Opening contributions"), /*#__PURE__*/React.createElement("div", {
+    className: "small muted",
+    style: {
+      marginBottom: 6
+    }
+  }, "What each of you already put in before today"), /*#__PURE__*/React.createElement("div", {
+    className: "sh-two"
+  }, /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, sf.owner_label || 'Me'), /*#__PURE__*/React.createElement(MoneyInput, {
+    placeholder: "0",
+    value: sf.opening_me,
+    onChange: v => setSf({
+      ...sf,
+      opening_me: v
+    })
+  })), /*#__PURE__*/React.createElement("span", null), /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, sf.partner_label || 'Partner'), /*#__PURE__*/React.createElement(MoneyInput, {
+    placeholder: "0",
+    value: sf.opening_partner,
+    onChange: v => setSf({
+      ...sf,
+      opening_partner: v
+    })
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "sh-h"
+  }, "Categories your partner can use"), /*#__PURE__*/React.createElement("div", {
+    className: "sh-cats"
+  }, sh.pickable.map(c => /*#__PURE__*/React.createElement("button", {
+    key: c.name,
+    className: 'chip' + (sf.categories.includes(c.name) ? ' on' : ''),
+    onClick: () => toggleCat(c.name)
+  }, c.icon, " ", c.display))), /*#__PURE__*/React.createElement("div", {
+    className: "sh-h"
+  }, "Names shown on screens"), /*#__PURE__*/React.createElement("div", {
+    className: "sh-two"
+  }, /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, "You"), /*#__PURE__*/React.createElement("input", {
+    value: sf.owner_label,
+    maxLength: 20,
+    onChange: e => setSf({
+      ...sf,
+      owner_label: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("span", null), /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, "Partner"), /*#__PURE__*/React.createElement("input", {
+    value: sf.partner_label,
+    maxLength: 20,
+    onChange: e => setSf({
+      ...sf,
+      partner_label: e.target.value
+    })
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "sh-key"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sh-h"
+  }, "Partner key"), /*#__PURE__*/React.createElement("div", {
+    className: "small"
+  }, "Create the partner key in Apps Script: project ", /*#__PURE__*/React.createElement("b", null, "Expense API"), " \u203A run ", /*#__PURE__*/React.createElement("b", null, "createPartnerKey"), ". Copy the key once and send it to your partner. Run ", /*#__PURE__*/React.createElement("b", null, "revokePartnerKey"), " to cut access."), /*#__PURE__*/React.createElement("a", {
+    className: "link",
+    href: "https://bonyng.github.io/expenses/s/",
+    target: "_blank",
+    rel: "noopener"
+  }, "Partner page: bonyng.github.io/expenses/s/ \u2197")))), f.kind === 'savings' && /*#__PURE__*/React.createElement("div", {
     className: "small muted",
     style: {
       margin: '6px 4px'
@@ -4353,7 +4875,7 @@ function AddTxSheet({
   const [wallet, setWallet] = useState(defWallet);
   const firstOther = n => (wallets.find(w => w.name !== n) || {}).name || '';
   const [from, setFrom] = useState(pair && pair.out ? pair.out.wallet : tx && tx.from || defWallet);
-  const [to, setTo] = useState(pair && pair.in ? pair.in.wallet : (wallets.find(w => w.kind === 'savings' && w.name !== (tx && tx.from || defWallet)) || {}).name || firstOther(tx && tx.from || defWallet));
+  const [to, setTo] = useState(pair && pair.in ? pair.in.wallet : tx && tx.to ? tx.to : (wallets.find(w => w.kind === 'savings' && w.name !== (tx && tx.from || defWallet)) || {}).name || firstOther(tx && tx.from || defWallet));
   // Chọn ví trùng với ô còn lại thì tự đảo chiều (vd From đang Cash, To đang Savings, chọn From = Savings → To thành Cash)
   const pickFrom = v => {
     if (v === to) setTo(from);
@@ -4379,8 +4901,9 @@ function AddTxSheet({
   const isT = mode === 'transfer';
   const top = useMemo(() => isT ? [] : suggestCategories(M, mode).slice(0, 10), [M, mode]);
   const chosen = cats.length > 1 ? cats : category ? [category] : [];
-  const extra = chosen.filter(n => top.indexOf(n) < 0);
-  const chips = extra.length ? extra.concat(top.slice(0, Math.max(0, 10 - extra.length))) : top;
+  const topAll = !editing && mode === 'income' && wallet === M.sharedWallet && M.catBy[CAT_CONTRIB] ? [CAT_CONTRIB].concat(top.filter(n => n !== CAT_CONTRIB)) : top; // ví chung: Partner contribution lên đầu
+  const extra = chosen.filter(n => topAll.indexOf(n) < 0);
+  const chips = extra.length ? extra.concat(topAll.slice(0, Math.max(0, 10 - extra.length))) : topAll;
   const amt = calcEval(amount); // amount là biểu thức bàn phím: "35+20×2"
   const pendingCalc = hasOp(amount);
   const isMulti = cats.length > 1 && mode === 'expense' && !editing;
@@ -4511,10 +5034,28 @@ function AddTxSheet({
       note: note.trim(),
       wallet,
       status: tx && tx.status === 'pending' ? 'posted' : undefined
-    }).then(onClose).catch(e => {
+    }).then(() => {
+      onClose();
+      if (nextTransfer.current) ctx.addTransfer(nextTransfer.current.from, nextTransfer.current.extra);
+    }).catch(e => {
+      nextTransfer.current = null;
       setErr(String(e));
       setBusy(false);
     });
+  };
+  // Ví chung: người yêu đóng X → gợi ý phần của chủ = X × me/partner. Bấm: lưu khoản đóng rồi mở sẵn Transfer (ví Total đầu tiên → ví chung).
+  const nextTransfer = useRef(null);
+  const matchY = !editing && mode === 'income' && category === CAT_CONTRIB && wallet === M.sharedWallet && amt > 0 ? matchShare(M, amt) : 0;
+  const matchSrc = (M.wallets.find(w => w.name === DEFAULT_WALLET && M.inTotal.has(w.name)) || M.wallets.find(w => M.inTotal.has(w.name)) || {}).name || '';
+  const doMatch = () => {
+    nextTransfer.current = {
+      from: matchSrc,
+      extra: {
+        to: wallet,
+        amount: matchY
+      }
+    };
+    save();
   };
   // Đoán nhóm theo số tiền khi chưa chọn tay
   useEffect(() => {
@@ -4877,7 +5418,22 @@ function AddTxSheet({
     }
   }, /*#__PURE__*/React.createElement("span", {
     className: "ci"
-  }, "\u22EF"), /*#__PURE__*/React.createElement("span", null, "More")))), /*#__PURE__*/React.createElement("div", {
+  }, "\u22EF"), /*#__PURE__*/React.createElement("span", null, "More")))), matchY > 0 && /*#__PURE__*/React.createElement("button", {
+    className: "sh-match",
+    onClick: doMatch,
+    disabled: busy
+  }, /*#__PURE__*/React.createElement("span", null, "\uD83D\uDC9E"), /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, "Matching share for ", sharedLabels(M).owner, ": ", /*#__PURE__*/React.createElement("b", {
+    className: "num"
+  }, fmt(matchY)), /*#__PURE__*/React.createElement("span", {
+    className: "small muted",
+    style: {
+      display: 'block'
+    }
+  }, "Tap to save, then transfer ", matchSrc || 'Cash', " \u2192 ", wallet)), /*#__PURE__*/React.createElement("span", {
+    className: "chev"
+  }, "\u203A")), /*#__PURE__*/React.createElement("div", {
     className: "mlrow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ml-ic"
@@ -5282,7 +5838,9 @@ function AccountPage({
     className: "grow"
   }, /*#__PURE__*/React.createElement("div", {
     className: "t1 ellipsis"
-  }, w.name), (w.kind === 'savings' || w.exclude_total) && /*#__PURE__*/React.createElement("div", {
+  }, w.name, isTrue(w.shared) && /*#__PURE__*/React.createElement("span", {
+    className: "sh-badge"
+  }, "Shared")), (w.kind === 'savings' || w.exclude_total) && /*#__PURE__*/React.createElement("div", {
     className: "t2"
   }, [w.kind === 'savings' && 'Savings', w.exclude_total && 'not in total'].filter(Boolean).join(' · '))), /*#__PURE__*/React.createElement("div", {
     className: "amt num"
@@ -5771,6 +6329,549 @@ function CategoryEdit({
 }
 
 // ===================================================================
+// SHARED WALLET — màn của người yêu (partner). Chỉ chạy khi window.__SHARED__ (pwa/s/).
+// Dữ liệu: getSharedBootstrap / getSharedVersion / saveSharedTx / deleteSharedTx. Không có hàng chờ offline.
+// ===================================================================
+const SH_CSS = `
+.sh .hd{display:flex;align-items:center;gap:12px;padding:18px 0 10px}
+.sh .hd .ic{width:44px;height:44px;border-radius:14px;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:24px}
+.sh .hd .nm{font-size:13px;color:var(--muted)}
+.sh .hd .bal{font-size:30px;font-weight:700;letter-spacing:-.5px}
+.sh .hd .bal small{font-size:15px;color:var(--muted);font-weight:500;margin-left:3px}
+.sh .sec{font-size:12px;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin:18px 2px 8px;font-weight:600}
+.sh .who{display:flex;align-items:center;justify-content:space-between;padding:8px 0}
+.sh .who .l{font-weight:600}
+.sh .who .l span{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+.sh .who .r{text-align:right;font-weight:700}
+.sh .who .r span{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+.sh .bar{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;display:flex;margin:6px 0 4px}
+.sh .bar i{display:block;height:100%}
+.sh .need{margin-top:8px;padding:10px 12px;border-radius:12px;font-size:13.5px;background:var(--amber-bg);color:var(--amber)}
+.sh .need.ok{background:var(--green-bg);color:var(--green)}
+.sh .spent{display:flex;justify-content:space-between;align-items:center}
+.sh .spent b{font-size:20px}
+.sh .day{font-size:12px;color:var(--muted);margin:14px 2px 6px}
+.sh .row{display:flex;align-items:center;gap:12px;font-size:15px;padding:11px 14px;border-top:1px solid var(--line);width:100%;text-align:left}
+.sh .row:first-child{border-top:0}
+.sh .row .ci{width:36px;height:36px;border-radius:12px;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:18px;flex:none}
+.sh .mid{font-size:inherit;font-weight:inherit}
+.sh .row .mid{flex:1;min-width:0}
+.sh .row .t1{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sh .row .t2{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sh .row .amt{font-weight:700;white-space:nowrap}
+.sh .row .amt.in{color:var(--green)} .sh .row .amt.out{color:var(--red)}
+.sh .rd{display:flex;align-items:center;gap:10px;padding:12px 14px;border-top:1px solid var(--line);width:100%;text-align:left}
+.sh .rd:first-child{border-top:0}
+.sh .rd .n{font-weight:700;width:34px;color:var(--muted)}
+.sh .rd .mid{flex:1;min-width:0;font-size:13.5px}
+.sh .rd .mid span{display:block;font-size:12px;color:var(--muted)}
+.sh .tag{font-size:12px;font-weight:600;padding:3px 8px;border-radius:99px;white-space:nowrap}
+.sh .tag.full{background:var(--green-bg);color:var(--green)}
+.sh .tag.warn{background:var(--amber-bg);color:var(--amber)}
+.sh .tag.closed{background:var(--card2);color:var(--muted)}
+.sh .amtbox{width:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;font-size:30px;font-weight:700;text-align:right}
+.sh .lbl{font-size:12px;color:var(--muted);margin:14px 2px 6px}
+.sh .fld{width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:15px}
+.sh .hint{font-size:13px;color:var(--muted);margin:8px 2px 0}
+.sh .topup{margin-top:8px;padding:10px 12px;border-radius:12px;background:var(--amber-bg);color:var(--amber);font-weight:600;font-size:13.5px;width:100%;text-align:left}
+.sh .fab2{position:fixed;right:max(18px,calc(50vw - 242px));bottom:calc(22px + var(--safe-b));width:58px;height:58px;border-radius:50%;background:var(--green);color:#fff;font-size:32px;line-height:1;box-shadow:0 6px 20px rgba(0,0,0,.5);z-index:30}
+.sh{padding-bottom:110px}
+.sh .empty{padding:26px;text-align:center;color:var(--muted)}
+.sh .keybox{margin:30px 0;text-align:center}
+.sh .keybox input{margin:12px 0}
+`;
+(function () {
+  const s = document.createElement('style');
+  s.textContent = SH_CSS;
+  document.head.appendChild(s);
+})();
+const SH_BOOT = 'exp_s_boot';
+const shNewId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const shDateAdd = (d, k) => {
+  const x = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + k);
+  return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate());
+};
+const shDayLabel = (d, today) => d === today ? 'Today' : d === shDateAdd(today, -1) ? 'Yesterday' : WEEKDAYS[dowOf(d)].slice(0, 3) + ', ' + +d.slice(8, 10) + ' ' + MON3[+d.slice(5, 7) - 1];
+const shShort = d => pad2(+d.slice(8, 10)) + '/' + pad2(+d.slice(5, 7));
+function shRound2(v) {
+  return Math.round(v * 100) / 100;
+}
+function SharedTxForm({
+  B,
+  tx,
+  onClose,
+  onSaved
+}) {
+  const readOnly = tx && !(tx.created_by === 'partner' && !tx.locked && (tx.kind === 'expense' || tx.kind === 'partner_in'));
+  const [kind, setKind] = useState(tx ? tx.kind === 'partner_in' || tx.kind === 'me_in' ? 'contribution' : 'expense' : 'expense');
+  const [amount, setAmount] = useState(tx ? String(tx.amount) : '');
+  const [cat, setCat] = useState(tx && tx.kind === 'expense' ? tx.category : '');
+  const [note, setNote] = useState(tx ? tx.note || '' : '');
+  const [date, setDate] = useState(tx ? tx.date : B.today);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const newId = useRef(shNewId());
+  const today = B.today,
+    minD = ymAdd(ymOf(today), -1) + '-01';
+  const dateMode = date === today ? 'today' : date === shDateAdd(today, -1) ? 'yest' : 'pick';
+  const openRound = (B.rounds || []).find(r => r.status === 'open');
+  const needP = Math.ceil(B.summary.need && B.summary.need.partner || 0);
+  const lab = B.labels;
+  const amt = parseNum(amount);
+  const valid = amt > 0 && date >= minD && date <= today && (kind === 'contribution' || cat);
+  async function save() {
+    if (!valid || busy) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const p = {
+        kind,
+        date,
+        amount: amt,
+        category: kind === 'expense' ? cat : B.contribCat,
+        note: note.trim()
+      };
+      if (tx) p.id = tx.id;else p.newId = newId.current;
+      await rpc('saveSharedTx', p);
+      onSaved(tx ? 'Saved' : 'Added');
+    } catch (e) {
+      setErr(String(e));
+      setBusy(false);
+    }
+  }
+  async function del() {
+    if (busy || !confirm('Delete this entry?')) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await rpc('deleteSharedTx', tx.id);
+      onSaved('Deleted');
+    } catch (e) {
+      setErr(/not found|deleted/i.test(String(e)) ? 'This entry was deleted' : String(e));
+      setBusy(false);
+    }
+  }
+  const catObj = n => (B.categories || []).find(c => c.name === n);
+  const title = readOnly ? 'Entry' : tx ? 'Edit entry' : 'New entry';
+  if (readOnly) {
+    const c = catObj(tx.category);
+    return /*#__PURE__*/React.createElement(Sheet, {
+      title: title,
+      onClose: onClose
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "card"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "who"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "Amount"), /*#__PURE__*/React.createElement("div", {
+      className: "r"
+    }, fmt(tx.amount), "K")), /*#__PURE__*/React.createElement("div", {
+      className: "who"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "Category"), /*#__PURE__*/React.createElement("div", {
+      className: "r"
+    }, tx.category === B.contribCat ? 'Contribution' : c && c.display || tx.category)), /*#__PURE__*/React.createElement("div", {
+      className: "who"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "Date"), /*#__PURE__*/React.createElement("div", {
+      className: "r"
+    }, tx.date)), /*#__PURE__*/React.createElement("div", {
+      className: "who"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "Entered by"), /*#__PURE__*/React.createElement("div", {
+      className: "r"
+    }, tx.created_by === 'partner' ? lab.partner : lab.owner)), tx.note ? /*#__PURE__*/React.createElement("div", {
+      className: "who"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "Note"), /*#__PURE__*/React.createElement("div", {
+      className: "r"
+    }, tx.note)) : null), /*#__PURE__*/React.createElement("div", {
+      className: "hint"
+    }, tx.created_by === 'partner' ? 'This entry is locked.' : 'Entered by ' + lab.owner + ' — view only.'));
+  }
+  return /*#__PURE__*/React.createElement(Sheet, {
+    title: title,
+    onClose: busy ? () => {} : onClose
+  }, !tx && /*#__PURE__*/React.createElement("div", {
+    className: "seg"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: kind === 'expense' ? 'on' : '',
+    onClick: () => setKind('expense')
+  }, "Expense"), /*#__PURE__*/React.createElement("button", {
+    className: kind === 'contribution' ? 'on' : '',
+    onClick: () => setKind('contribution')
+  }, "Contribute")), /*#__PURE__*/React.createElement(MoneyInput, {
+    className: "amtbox",
+    placeholder: "0",
+    value: amount,
+    onChange: setAmount
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "hint",
+    style: {
+      textAlign: 'right'
+    }
+  }, "thousand VND (K)"), kind === 'contribution' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, tx ? tx.round_id ? 'Part of a round' : '' : openRound ? 'Adds to round #' + openRound.n : 'Starts a new round'), !tx && needP > 0 && /*#__PURE__*/React.createElement("button", {
+    className: "topup",
+    onClick: () => setAmount(String(needP))
+  }, "Top up ", fmt(needP), "K \u2014 to reach ", B.ratio.partner, "%")), kind === 'expense' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "lbl"
+  }, "Category"), /*#__PURE__*/React.createElement("div", {
+    className: "chips",
+    style: {
+      flexWrap: 'wrap',
+      overflow: 'visible'
+    }
+  }, (B.categories || []).map(c => /*#__PURE__*/React.createElement("button", {
+    key: c.name,
+    className: 'chip' + (cat === c.name ? ' on' : ''),
+    onClick: () => setCat(c.name)
+  }, c.icon, " ", c.display || c.name)))), /*#__PURE__*/React.createElement("div", {
+    className: "lbl"
+  }, "Note"), /*#__PURE__*/React.createElement("input", {
+    className: "fld",
+    value: note,
+    placeholder: "Optional",
+    onChange: e => setNote(e.target.value)
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "lbl"
+  }, "Date"), /*#__PURE__*/React.createElement("div", {
+    className: "chips"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: 'chip' + (dateMode === 'today' ? ' on' : ''),
+    onClick: () => setDate(today)
+  }, "Today"), /*#__PURE__*/React.createElement("button", {
+    className: 'chip' + (dateMode === 'yest' ? ' on' : ''),
+    onClick: () => setDate(shDateAdd(today, -1))
+  }, "Yesterday"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "fld",
+    style: {
+      width: 'auto',
+      padding: '7px 10px'
+    },
+    min: minD,
+    max: today,
+    value: date,
+    onChange: e => e.target.value && setDate(e.target.value)
+  })), /*#__PURE__*/React.createElement(ErrBox, {
+    msg: err
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "btns"
+  }, tx && /*#__PURE__*/React.createElement("button", {
+    className: "btn danger",
+    style: {
+      width: 'auto',
+      padding: '14px 18px'
+    },
+    disabled: busy,
+    onClick: del
+  }, "Delete"), /*#__PURE__*/React.createElement("button", {
+    className: "btn",
+    disabled: !valid || busy,
+    onClick: save
+  }, busy ? 'Saving…' : 'Save')));
+}
+function SharedRoundSheet({
+  B,
+  r,
+  onClose
+}) {
+  const lab = B.labels;
+  return /*#__PURE__*/React.createElement(Sheet, {
+    title: 'Round #' + r.n + (r.n === 0 ? ' · Opening' : ''),
+    onClose: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card tight"
+  }, r.lines.map((l, i) => /*#__PURE__*/React.createElement("div", {
+    className: "row",
+    key: i
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "mid"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "t1"
+  }, l.who === 'partner' ? lab.partner : lab.owner), /*#__PURE__*/React.createElement("div", {
+    className: "t2"
+  }, l.date, " \xB7 entered by ", l.by === 'partner' ? lab.partner : lab.owner)), /*#__PURE__*/React.createElement("div", {
+    className: "amt in"
+  }, "+", fmt(l.amount), "K"))), !r.lines.length && /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "No lines")), /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, "Split ", r.ratio.partner, "/", r.ratio.me, " \xB7 ", lab.partner, " ", fmt(r.partner), "K \xB7 ", lab.owner, " ", fmt(r.me), "K"));
+}
+function shRoundTag(r, lab) {
+  if (r.status === 'full') return /*#__PURE__*/React.createElement("span", {
+    className: "tag full"
+  }, "\u2713 Full");
+  if (r.status === 'covered') return /*#__PURE__*/React.createElement("span", {
+    className: "tag full"
+  }, "\u2713 Covered");
+  const who = r.short ? lab[r.short.who === 'me' ? 'owner' : 'partner'] : '';
+  if (r.status === 'closed_short') return /*#__PURE__*/React.createElement("span", {
+    className: "tag closed"
+  }, "Closed short", r.short ? ' · ' + who + ' ' + fmt(r.short.amount) + 'K' : '');
+  return /*#__PURE__*/React.createElement("span", {
+    className: "tag warn"
+  }, "\u26A0 ", who, " short ", r.short ? fmt(r.short.amount) : '', "K");
+}
+function SharedApp() {
+  const [B, setB] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(SH_BOOT));
+    } catch (e) {
+      return null;
+    }
+  });
+  const [err, setErr] = useState('');
+  const [auth, setAuth] = useState(false);
+  const [form, setForm] = useState(null); // {tx}
+  const [round, setRound] = useState(null);
+  const [toast, setToast] = useState('');
+  const [keyIn, setKeyIn] = useState('');
+  const ver = useRef(B && B.version);
+  const load = useCallback(async () => {
+    try {
+      const b = await rpc('getSharedBootstrap');
+      setB(b);
+      ver.current = b.version;
+      setErr('');
+      setAuth(false);
+      try {
+        localStorage.setItem(SH_BOOT, JSON.stringify(b));
+      } catch (e) {}
+    } catch (e) {
+      if (/unauthorized|access key/i.test(String(e))) setAuth(true);else setErr(String(e));
+    }
+  }, []);
+  const poll = useCallback(async () => {
+    try {
+      const v = await rpc('getSharedVersion');
+      if (v.version !== ver.current) load();
+    } catch (e) {
+      if (/unauthorized|access key/i.test(String(e))) setAuth(true);
+    }
+  }, [load]);
+  useEffect(() => {
+    load();
+    const t = setInterval(poll, 5 * 60 * 1000);
+    const vis = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener('visibilitychange', vis);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', vis);
+    };
+  }, []);
+  const say = m => {
+    setToast(m);
+    setTimeout(() => setToast(''), 2200);
+  };
+  const saved = m => {
+    setForm(null);
+    say(m);
+    load();
+  };
+  const ownerName = B ? B.labels.owner : 'Bình';
+  if (auth) return /*#__PURE__*/React.createElement("div", {
+    className: "app sh"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "keybox"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 40
+    }
+  }, "\uD83D\uDD11"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      fontSize: 18,
+      marginTop: 8
+    }
+  }, "Key needed"), /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, "Key is wrong or revoked \u2014 ask ", ownerName, " for a new key."), /*#__PURE__*/React.createElement("input", {
+    className: "fld",
+    placeholder: "Paste new key",
+    value: keyIn,
+    onChange: e => setKeyIn(e.target.value),
+    autoComplete: "off"
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "btn",
+    disabled: !keyIn.trim(),
+    onClick: () => {
+      try {
+        localStorage.setItem('exp_s_key', keyIn.trim());
+      } catch (e) {}
+      location.reload();
+    }
+  }, "Save key")));
+  if (!B) return /*#__PURE__*/React.createElement("div", {
+    className: "app sh"
+  }, err ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(ErrBox, {
+    msg: err
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "btn ghost",
+    onClick: load
+  }, "Retry")) : /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "Loading\u2026"));
+  if (B.enabled === false) return /*#__PURE__*/React.createElement("div", {
+    className: "app sh"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "Shared wallet is not enabled."));
+  const lab = B.labels,
+    S = B.summary,
+    R = B.ratio,
+    today = B.today;
+  const total = S.partner + S.me,
+    pPct = total > 0 ? S.partner / total * 100 : 0,
+    mPct = total > 0 ? 100 - pPct : 0;
+  const needLine = S.onTarget ? null : S.need.me >= 1 ? {
+    who: lab.owner,
+    amt: S.need.me,
+    to: R.me
+  } : S.need.partner >= 1 ? {
+    who: lab.partner,
+    amt: S.need.partner,
+    to: R.partner
+  } : null;
+  const ym = ymOf(today);
+  const spent = shRound2(B.tx.filter(t => t.kind === 'expense' && ymOf(t.date) === ym).reduce((a, t) => a + t.amount, 0));
+  const catObj = n => (B.categories || []).find(c => c.name === n);
+  const list = B.tx.slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+  const days = [];
+  list.forEach(t => {
+    const g = days[days.length - 1];
+    if (g && g.d === t.date) g.items.push(t);else days.push({
+      d: t.date,
+      items: [t]
+    });
+  });
+  const isIn = t => t.kind === 'partner_in' || t.kind === 'me_in' || t.kind === 'other_in' || t.kind === 'transfer_in' || t.kind === 'adjust' && t.type === 'income';
+  return /*#__PURE__*/React.createElement("div", {
+    className: "app sh"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "hd"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ic"
+  }, B.wallet.icon || '💞'), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "nm"
+  }, B.wallet.name, " \xB7 Fund balance"), /*#__PURE__*/React.createElement("div", {
+    className: "bal num"
+  }, fmt(S.balance), /*#__PURE__*/React.createElement("small", null, "K")))), err && /*#__PURE__*/React.createElement(ErrBox, {
+    msg: err
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "sec"
+  }, "Contributions"), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "who"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "l"
+  }, lab.partner, /*#__PURE__*/React.createElement("span", null, "target ", R.partner, "%")), /*#__PURE__*/React.createElement("div", {
+    className: "r num"
+  }, fmt(S.partner), "K", /*#__PURE__*/React.createElement("span", null, total > 0 ? pPct.toFixed(1) : 0, "%"))), /*#__PURE__*/React.createElement("div", {
+    className: "bar"
+  }, /*#__PURE__*/React.createElement("i", {
+    style: {
+      width: pPct + '%',
+      background: 'var(--green)'
+    }
+  }), /*#__PURE__*/React.createElement("i", {
+    style: {
+      width: mPct + '%',
+      background: 'var(--blue)'
+    }
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "who"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "l"
+  }, lab.owner, /*#__PURE__*/React.createElement("span", null, "target ", R.me, "%")), /*#__PURE__*/React.createElement("div", {
+    className: "r num"
+  }, fmt(S.me), "K", /*#__PURE__*/React.createElement("span", null, total > 0 ? mPct.toFixed(1) : 0, "%"))), needLine ? /*#__PURE__*/React.createElement("div", {
+    className: "need"
+  }, "\u2192 ", needLine.who, " +", fmt(Math.ceil(needLine.amt)), "K to reach ", needLine.to, "%") : /*#__PURE__*/React.createElement("div", {
+    className: "need ok"
+  }, "\u2713 On target")), /*#__PURE__*/React.createElement("div", {
+    className: "card spent"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, "This month spent"), /*#__PURE__*/React.createElement("b", {
+    className: "num"
+  }, fmt(spent), "K")), /*#__PURE__*/React.createElement("div", {
+    className: "sec"
+  }, "Transactions"), !days.length && /*#__PURE__*/React.createElement("div", {
+    className: "card empty"
+  }, "No entries yet. Tap + to add one."), days.map(g => /*#__PURE__*/React.createElement("div", {
+    key: g.d
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "day"
+  }, shDayLabel(g.d, today)), /*#__PURE__*/React.createElement("div", {
+    className: "card tight"
+  }, g.items.map(t => {
+    const c = catObj(t.category),
+      contrib = t.kind === 'partner_in' || t.kind === 'me_in' || t.category === B.contribCat;
+    return /*#__PURE__*/React.createElement("button", {
+      className: "row",
+      key: t.id,
+      onClick: () => setForm({
+        tx: t
+      })
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "ci"
+    }, contrib ? '🤝' : c && c.icon || '🧾'), /*#__PURE__*/React.createElement("div", {
+      className: "mid"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "t1"
+    }, contrib ? 'Contribution' : c && c.display || t.category, t.note ? ' · ' + t.note : ''), /*#__PURE__*/React.createElement("div", {
+      className: "t2"
+    }, t.created_by === 'partner' ? lab.partner : lab.owner)), /*#__PURE__*/React.createElement("div", {
+      className: 'amt num ' + (isIn(t) ? 'in' : 'out')
+    }, isIn(t) ? '+' : '−', fmt(t.amount), "K"));
+  })))), /*#__PURE__*/React.createElement("div", {
+    className: "sec"
+  }, "Contribution rounds"), /*#__PURE__*/React.createElement("div", {
+    className: "card tight"
+  }, (B.rounds || []).map(r => /*#__PURE__*/React.createElement("button", {
+    className: "rd",
+    key: r.id,
+    onClick: () => setRound(r)
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "n"
+  }, "#", r.n), /*#__PURE__*/React.createElement("div", {
+    className: "mid"
+  }, r.n === 0 ? 'Opening' : shShort(r.date), /*#__PURE__*/React.createElement("span", null, lab.partner, " ", fmt(r.partner), " \xB7 ", lab.owner, " ", fmt(r.me))), shRoundTag(r, lab))), !(B.rounds || []).length && /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "No rounds yet")), /*#__PURE__*/React.createElement("button", {
+    className: "fab2",
+    "aria-label": "Add",
+    onClick: () => setForm({
+      tx: null
+    })
+  }, "+"), form && /*#__PURE__*/React.createElement(SharedTxForm, {
+    key: form.tx ? form.tx.id : 'new',
+    B: B,
+    tx: form.tx,
+    onClose: () => setForm(null),
+    onSaved: saved
+  }), round && /*#__PURE__*/React.createElement(SharedRoundSheet, {
+    B: B,
+    r: round,
+    onClose: () => setRound(null)
+  }), /*#__PURE__*/React.createElement(Toast, {
+    toast: toast
+  }));
+}
+
+// ===================================================================
 // APP — state, RPC actions (cập nhật lạc quan rồi tải lại nền), nav
 // ===================================================================
 const TABS = [{
@@ -6052,13 +7153,15 @@ function App() {
       kind: 'tx',
       tx: preset || null
     }),
-    addTransfer: from => setSheet({
+    addTransfer: (from, extra) => setSheet({
       kind: 'tx',
       tx: {
         transfer: true,
-        from
+        from,
+        ...(extra || {})
       }
     }),
+    // extra: {to, amount} mở sẵn (gợi ý đóng quỹ chung)
     openBudget: (parent, ym) => push({
       kind: 'budget',
       parent,
@@ -6446,7 +7549,7 @@ function App() {
     toast: toast
   }));
 }
-ReactDOM.createRoot(document.getElementById('root')).render(/*#__PURE__*/React.createElement(App, null));
+ReactDOM.createRoot(document.getElementById('root')).render(window.__SHARED__ ? /*#__PURE__*/React.createElement(SharedApp, null) : /*#__PURE__*/React.createElement(App, null));
 </script>
 </body>
 </html>
