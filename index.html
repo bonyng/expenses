@@ -4233,6 +4233,7 @@ function FundPage({
   ctx
 }) {
   const [S, err, refresh] = useShared(M);
+  const [nw, setNew] = useState(false);
   const name = M.sharedWallet,
     w = M.walletBy[name] || {};
   return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
@@ -4259,20 +4260,204 @@ function FundPage({
     className: "empty"
   }, /*#__PURE__*/React.createElement("span", {
     className: "spinner"
-  }), " Loading\u2026")), S && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(SharedCard, {
+  }), " Loading\u2026")), S && /*#__PURE__*/React.createElement(SharedCard, {
     S: S
-  }), /*#__PURE__*/React.createElement(SharedRounds, {
+  }), S && /*#__PURE__*/React.createElement("button", {
+    className: "btn",
+    style: {
+      marginTop: 10
+    },
+    onClick: () => setNew(true)
+  }, "\uFF0B New round"), S && /*#__PURE__*/React.createElement(SharedRounds, {
     M: M,
     ctx: ctx,
     S: S,
     refresh: refresh
-  })), /*#__PURE__*/React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("button", {
     className: "btn ghost",
     style: {
       marginTop: 12
     },
     onClick: () => ctx.openWallet(name)
-  }, "See Couple Fund transactions"));
+  }, "See Couple Fund transactions"), nw && /*#__PURE__*/React.createElement(NewRoundSheet, {
+    M: M,
+    ctx: ctx,
+    S: S,
+    onClose: () => setNew(false)
+  }));
+}
+
+/**
+ * Nhập nhanh 1 đợt đóng quỹ (08/12/2026): gõ phần người yêu → app điền phần chủ theo tỉ lệ (sửa được) →
+ * 1 lần Save tạo dòng Partner contribution + chuyển khoản <ví Total> → ví chung. Hàng chờ gửi lần lượt nên 2 dòng vào cùng đợt đang mở.
+ */
+function NewRoundSheet({
+  M,
+  ctx,
+  S,
+  onClose
+}) {
+  const fund = M.sharedWallet,
+    r = sharedRatio(M),
+    L = sharedLabels(M);
+  const srcs = M.wallets.filter(w => M.inTotal.has(w.name) && w.name !== fund);
+  const [p, setP] = useState('');
+  const [me, setMe] = useState('');
+  const [meTouched, setMeTouched] = useState(false);
+  const [from, setFrom] = useState((srcs.find(w => w.name === DEFAULT_WALLET) || srcs[0] || {}).name || DEFAULT_WALLET);
+  const [date, setDate] = useState(M.today);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const pv = parseNum(p) || 0,
+    mv = parseNum(me) || 0;
+  const onP = v => {
+    setP(v);
+    setErr('');
+    if (!meTouched) {
+      const x = parseNum(v) || 0;
+      setMe(x ? String(matchShare(M, x)) : '');
+    }
+  };
+  const total = pv + mv;
+  const pct = total ? pv / total * 100 : 0;
+  const save = () => {
+    if (!(pv > 0) && !(mv > 0)) {
+      setErr('Enter an amount');
+      return;
+    }
+    setBusy(true);
+    const n = note.trim() || 'Fund round';
+    const jobs = [];
+    if (pv > 0) jobs.push(() => ctx.saveTx({
+      date,
+      type: 'income',
+      category: CAT_CONTRIB,
+      amount: pv,
+      note: n,
+      wallet: fund
+    }));
+    if (mv > 0) jobs.push(() => ctx.saveTransfer({
+      from,
+      to: fund,
+      amount: mv,
+      date,
+      note: n
+    }));
+    jobs.reduce((pr, j) => pr.then(j), Promise.resolve()).then(onClose).catch(e => {
+      setErr(String(e));
+      setBusy(false);
+    });
+  };
+  return /*#__PURE__*/React.createElement(Sheet, {
+    title: "New round",
+    onClose: onClose,
+    right: busy ? /*#__PURE__*/React.createElement("span", {
+      className: "spinner"
+    }) : /*#__PURE__*/React.createElement("button", {
+      className: "txt-btn",
+      onClick: save
+    }, "Save")
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, "\uD83D\uDC9E ", L.partner, " pays"), /*#__PURE__*/React.createElement(MoneyInput, {
+    autoFocus: true,
+    style: {
+      textAlign: 'right',
+      fontSize: 20,
+      fontWeight: 700
+    },
+    placeholder: "0",
+    value: p,
+    onChange: onP
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, "\u2764\uFE0F ", L.owner, " pays ", /*#__PURE__*/React.createElement("span", {
+    className: "small muted"
+  }, "(", r.partner, ":", r.me, ")")), /*#__PURE__*/React.createElement(MoneyInput, {
+    style: {
+      textAlign: 'right',
+      fontSize: 20,
+      fontWeight: 700
+    },
+    placeholder: "0",
+    value: me,
+    onChange: v => {
+      setMe(v);
+      setMeTouched(true);
+      setErr('');
+    }
+  })), total > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "small muted",
+    style: {
+      margin: '-2px 4px 10px'
+    }
+  }, "Round total ", fmt(total), " \xB7 ", L.partner, " ", pct.toFixed(1), "% / ", L.owner, " ", (100 - pct).toFixed(1), "%", meTouched && pv > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", /*#__PURE__*/React.createElement("a", {
+    onClick: () => {
+      setMe(String(matchShare(M, pv)));
+      setMeTouched(false);
+    },
+    style: {
+      color: 'var(--green)'
+    }
+  }, "use ", fmt(matchShare(M, pv))))), mv > 0 && /*#__PURE__*/React.createElement("label", {
+    className: "field",
+    style: {
+      position: 'relative'
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, L.owner, "'s share from"), /*#__PURE__*/React.createElement("span", null, from, " \u25BE"), /*#__PURE__*/React.createElement("select", {
+    className: "ml-date",
+    value: from,
+    onChange: e => setFrom(e.target.value)
+  }, srcs.map(w => /*#__PURE__*/React.createElement("option", {
+    key: w.name,
+    value: w.name
+  }, w.name)))), /*#__PURE__*/React.createElement("label", {
+    className: "field",
+    style: {
+      position: 'relative'
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "grow"
+  }, "Date"), /*#__PURE__*/React.createElement("span", null, dateLabel(date, M.today)), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "ml-date",
+    value: date,
+    onChange: e => e.target.value && setDate(e.target.value)
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "grow",
+    placeholder: "Note (optional)",
+    value: note,
+    onChange: e => setNote(e.target.value)
+  })), (() => {
+    const o = S && (S.rounds || []).find(x => x.status === 'open');
+    return o ? /*#__PURE__*/React.createElement("div", {
+      className: "small",
+      style: {
+        margin: '6px 4px',
+        color: 'var(--amber, #f5b14c)'
+      }
+    }, "Round #", o.n, " is still open", o.short ? ' (' + (o.short.who === 'me' ? L.owner : L.partner) + ' short ' + fmt(o.short.amount) + ')' : '', " \u2014 these entries will be added to it. Close it first in the list below to start a new round.") : null;
+  })(), /*#__PURE__*/React.createElement(ErrBox, {
+    msg: err
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "small muted",
+    style: {
+      margin: '8px 4px'
+    }
+  }, "Saves ", pv > 0 ? L.partner + "'s contribution" : '', pv > 0 && mv > 0 ? ' + ' : '', mv > 0 ? 'a transfer ' + from + ' → ' + fund + ' (Lover)' : '', " into the same round."), /*#__PURE__*/React.createElement("button", {
+    className: "btn",
+    onClick: save,
+    disabled: busy
+  }, busy ? '…' : 'Save round'));
 }
 
 // ===================================================================
@@ -7633,9 +7818,11 @@ function App() {
     className: "fab",
     onClick: () => setSheet({
       kind: 'tx',
-      tx: null
+      tx: tab === 'fund' && !overlay && M.sharedWallet ? {
+        wallet: M.sharedWallet
+      } : null
     })
-  }, "+") : /*#__PURE__*/React.createElement("button", {
+  }, "+") /* tab Fund: mở sẵn ví chung */ : /*#__PURE__*/React.createElement("button", {
     key: t.id,
     className: tab === t.id && !overlay ? 'on' : '',
     onClick: () => {
