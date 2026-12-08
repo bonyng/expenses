@@ -4721,7 +4721,8 @@ function CategorySelect({
   onClose,
   canMulti,
   values,
-  onPickMulti
+  onPickMulti,
+  only
 }) {
   const [tab, setTab] = useState(type || 'expense');
   // Chọn nhiều nhóm để chia đều (SPEC_MULTICAT): ô tích luôn hiện ở tab Expense. Bấm tên = chọn 1 nhóm như cũ; bấm ô tích = chọn nhiều rồi Done.
@@ -4736,10 +4737,11 @@ function CategorySelect({
   const isOn = n => sel.length ? sel.includes(n) : value === n;
   const tap = n => onPick(n, tab);
   const [q, setQ] = useState('');
-  const top = useMemo(() => suggestCategories(M, tab).slice(0, 8), [M, tab]);
+  const lim = only && tab === 'expense' ? only : null; // ví chung: chỉ nhóm đã cho phép (đổi 08/12/2026)
+  const top = useMemo(() => suggestCategories(M, tab).filter(n => !lim || lim.has(n)).slice(0, 8), [M, tab, lim]);
   const fq = fold(q);
   const ok = n => !fq || fold(M.disp(n)).includes(fq) || fold(n).includes(fq);
-  const parents = M.cats.filter(c => c.type === tab && !c.parent && c.active !== false && ![CAT_ADJUST, CAT_TRANSFER_OUT, CAT_TRANSFER_IN].includes(c.name)).sort((a, b) => a.sort - b.sort);
+  const parents = M.cats.filter(c => c.type === tab && !c.parent && c.active !== false && ![CAT_ADJUST, CAT_TRANSFER_OUT, CAT_TRANSFER_IN].includes(c.name) && (!lim || lim.has(c.name))).sort((a, b) => a.sort - b.sort);
   const row = (n, child, last) => /*#__PURE__*/React.createElement("div", {
     key: n,
     className: 'cs-row' + (child ? ' child' : '') + (last ? ' last' : '') + (isOn(n) ? ' on' : ''),
@@ -4899,7 +4901,33 @@ function AddTxSheet({
   const [err, setErr] = useState('');
   const quickAmts = String(M.settings.quick_amounts || '').split(',').map(s => parseNum(s)).filter(Boolean);
   const isT = mode === 'transfer';
-  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).slice(0, 10), [M, mode]);
+  // Chi từ ví chung: chỉ các nhóm đã chọn cho ví chung (cha + con), giống bên người yêu.
+  const sharedOnly = useMemo(() => {
+    if (!M.sharedWallet || wallet !== M.sharedWallet || mode !== 'expense') return null;
+    const sel = parseJsonSafe(M.settings.shared_categories, []);
+    if (!Array.isArray(sel) || !sel.length) return null;
+    const set = new Set();
+    sel.forEach(p => {
+      set.add(p);
+      (M.childrenOf[p] || []).forEach(k => set.add(k));
+    });
+    return set;
+  }, [M, wallet, mode]);
+  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).filter(n => !sharedOnly || sharedOnly.has(n)).slice(0, 10), [M, mode, sharedOnly]);
+  useEffect(() => {
+    // đổi sang ví chung mà nhóm đang chọn không thuộc danh sách → bỏ chọn
+    if (!sharedOnly) return;
+    if (cats.length > 1) {
+      const k = cats.filter(n => sharedOnly.has(n));
+      if (k.length !== cats.length) {
+        setCats(k.length > 1 ? k : []);
+        setCategory(k[0] || '');
+      }
+    } else if (category && !sharedOnly.has(category)) {
+      setCategory('');
+      setAuto(false);
+    }
+  }, [sharedOnly]);
   const chosen = cats.length > 1 ? cats : category ? [category] : [];
   const topAll = !editing && mode === 'income' && wallet === M.sharedWallet && M.catBy[CAT_CONTRIB] ? [CAT_CONTRIB].concat(top.filter(n => n !== CAT_CONTRIB)) : top; // ví chung: Partner contribution lên đầu
   const extra = chosen.filter(n => topAll.indexOf(n) < 0);
@@ -5060,7 +5088,8 @@ function AddTxSheet({
   // Đoán nhóm theo số tiền khi chưa chọn tay
   useEffect(() => {
     if (editing || isT || cats.length > 1 || category && !auto) return;
-    const c = predictByAmount(M, mode, amt);
+    let c = predictByAmount(M, mode, amt);
+    if (c && sharedOnly && !sharedOnly.has(c)) c = '';
     if (c) {
       setCategory(c);
       setAuto(true);
@@ -5314,6 +5343,7 @@ function AddTxSheet({
       M: M,
       type: isT ? 'expense' : mode,
       value: category,
+      only: sharedOnly,
       onClose: () => setPicker(false),
       onPick: (n, t) => pick(n, t),
       canMulti: canMulti,
@@ -5538,6 +5568,7 @@ function AddTxSheet({
     M: M,
     type: isT ? 'expense' : mode,
     value: category,
+    only: sharedOnly,
     onClose: () => setPicker(false),
     canMulti: canMulti,
     values: isMulti ? cats : null,
