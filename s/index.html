@@ -7431,11 +7431,14 @@ function App() {
           link_id: link,
           created_at: new Date().toISOString()
         };
+        // Chuyển từ ví Total vào ví chung = chi nhóm Lover (thuộc Friends & Lover) — giống server (transferCats_).
+        const st = String(M && M.settings.shared_start || '');
+        const lover = M && M.sharedWallet && p.to === M.sharedWallet && M.inTotal.has(p.from) && st && p.date >= st;
         const rows = [{
           ...base,
           id: link + '_o',
           type: 'expense',
-          category: CAT_TRANSFER_OUT,
+          category: lover ? CAT_LOVER : CAT_TRANSFER_OUT,
           wallet: p.from
         }, {
           ...base,
