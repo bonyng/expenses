@@ -4254,7 +4254,17 @@ function FundPage({
     className: "icon-btn",
     onClick: () => ctx.openWallet(name),
     "aria-label": "Open wallet"
-  }, "\u203A"))), err && !S && /*#__PURE__*/React.createElement("div", {
+  }, "\u203A"))), err && S && /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "small red"
+  }, "\u26A0\uFE0F Couldn't refresh (showing saved data): ", err), /*#__PURE__*/React.createElement("button", {
+    className: "btn ghost",
+    style: {
+      marginTop: 8
+    },
+    onClick: refresh
+  }, "Retry")), err && !S && /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "small red"
@@ -7329,9 +7339,9 @@ function App() {
     });
     return b;
   }).catch(e => {
-    if (!versionRef.current) setError(String(e));
+    if (!versionRef.current) setError(String(e));else say('⚠️ Sync failed: ' + String(e), 6000);
     throw e;
-  }), []); // đã có dữ liệu thì lỗi tải nền không hiện hộp đỏ
+  }), []); // 13/12/2026: lỗi tải nền phải hiện (toast), không im lặng   // đã có dữ liệu thì lỗi tải nền không hiện hộp đỏ
   const reload = msg => load().then(() => {
     if (msg) say(msg);
   });
