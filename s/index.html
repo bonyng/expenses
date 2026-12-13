@@ -4377,7 +4377,7 @@ function NewRoundSheet({
     style: {
       margin: '-2px 4px 10px'
     }
-  }, "Auto: \u2764\uFE0F Lover ", fmt(mv), " from ", DEFAULT_WALLET, " (", L.owner, "'s share, ", r.partner, ":", r.me, ") \xB7 round total ", fmt(pv + mv)), /*#__PURE__*/React.createElement("label", {
+  }, "Auto: ", L.owner, " adds ", fmt(mv), " \xB7 ", DEFAULT_WALLET, " \u2192 ", fund, " (\u2764\uFE0F Lover, ", r.partner, ":", r.me, ") \xB7 round total ", fmt(pv + mv)), /*#__PURE__*/React.createElement("label", {
     className: "field",
     style: {
       position: 'relative'
@@ -5636,7 +5636,7 @@ function AddTxSheet({
     style: {
       margin: '0 4px 8px'
     }
-  }, "\uD83D\uDC9E Auto: \u2764\uFE0F Lover ", fmt(matchY), " from ", DEFAULT_WALLET, " (", sharedLabels(M).owner, "'s share)"), /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDC9E Auto: ", sharedLabels(M).owner, " adds ", fmt(matchY), " \xB7 ", DEFAULT_WALLET, " \u2192 ", wallet, " (\u2764\uFE0F Lover)"), /*#__PURE__*/React.createElement("div", {
     className: "mlrow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ml-ic"
