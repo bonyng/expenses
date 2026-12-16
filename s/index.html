@@ -3915,20 +3915,13 @@ function WalletEdit({
   const sh = useMemo(() => {
     const r = sharedRatio(M),
       L = sharedLabels(M);
-    const saved = parseJsonSafe(M.settings.shared_categories, null);
-    const defNames = ['Ăn uống', 'Du lịch', 'Giải trí', 'Quà tặng & Quyên góp'];
-    const pickable = M.cats.filter(c => c.type === 'expense' && !c.parent && c.active !== false && ![CAT_ADJUST, CAT_TRANSFER_OUT, CAT_LOVER].includes(c.name));
-    const names = new Set(pickable.map(c => c.name));
-    const cats = Array.isArray(saved) && saved.length ? saved.filter(n => names.has(n)) : defNames.filter(n => names.has(n));
     return {
       partner: String(r.partner),
       me: String(r.me),
       opening_me: String(Number(M.settings.shared_opening_me) || ''),
       opening_partner: String(Number(M.settings.shared_opening_partner) || ''),
-      categories: cats,
       owner_label: L.owner,
-      partner_label: L.partner,
-      pickable
+      partner_label: L.partner
     };
   }, []);
   const [sf, setSf] = useState({
@@ -3936,14 +3929,9 @@ function WalletEdit({
     me: sh.me,
     opening_me: sh.opening_me,
     opening_partner: sh.opening_partner,
-    categories: sh.categories,
     owner_label: sh.owner_label,
     partner_label: sh.partner_label
   });
-  const toggleCat = n => setSf(x => ({
-    ...x,
-    categories: x.categories.includes(n) ? x.categories.filter(c => c !== n) : x.categories.concat([n])
-  }));
   const save = () => {
     const name = f.name.trim();
     if (!name) {
@@ -3962,10 +3950,6 @@ function WalletEdit({
         ctx.fail('Enter the split ratio, e.g. 62 / 38');
         return;
       }
-      if (!sf.categories.length) {
-        ctx.fail('Pick at least one category for your partner');
-        return;
-      }
       cfg = {
         wallet: name,
         enable: true,
@@ -3973,7 +3957,6 @@ function WalletEdit({
         me,
         opening_me: parseNum(sf.opening_me) || 0,
         opening_partner: parseNum(sf.opening_partner) || 0,
-        categories: sf.categories,
         owner_label: sf.owner_label.trim() || 'Bình',
         partner_label: sf.partner_label.trim() || 'Partner'
       };
@@ -4186,14 +4169,6 @@ function WalletEdit({
     })
   }))), /*#__PURE__*/React.createElement("div", {
     className: "sh-h"
-  }, "Categories your partner can use"), /*#__PURE__*/React.createElement("div", {
-    className: "sh-cats"
-  }, sh.pickable.map(c => /*#__PURE__*/React.createElement("button", {
-    key: c.name,
-    className: 'chip' + (sf.categories.includes(c.name) ? ' on' : ''),
-    onClick: () => toggleCat(c.name)
-  }, c.icon, " ", c.display))), /*#__PURE__*/React.createElement("div", {
-    className: "sh-h"
   }, "Names shown on screens"), /*#__PURE__*/React.createElement("div", {
     className: "sh-two"
   }, /*#__PURE__*/React.createElement("label", null, /*#__PURE__*/React.createElement("span", {
@@ -4304,7 +4279,9 @@ function FundPage({
       icon: M.icon(c.name),
       parent: c.parent
     })),
-    today: M.today
+    today: M.today,
+    full: true,
+    labels: S.labels
   })), /*#__PURE__*/React.createElement("button", {
     className: "btn ghost",
     style: {
@@ -5094,33 +5071,7 @@ function AddTxSheet({
   const [err, setErr] = useState('');
   const quickAmts = String(M.settings.quick_amounts || '').split(',').map(s => parseNum(s)).filter(Boolean);
   const isT = mode === 'transfer';
-  // Chi từ ví chung: chỉ các nhóm đã chọn cho ví chung (cha + con), giống bên người yêu.
-  const sharedOnly = useMemo(() => {
-    if (!M.sharedWallet || wallet !== M.sharedWallet || mode !== 'expense') return null;
-    const sel = parseJsonSafe(M.settings.shared_categories, []);
-    if (!Array.isArray(sel) || !sel.length) return null;
-    const set = new Set();
-    sel.forEach(p => {
-      set.add(p);
-      (M.childrenOf[p] || []).forEach(k => set.add(k));
-    });
-    return set;
-  }, [M, wallet, mode]);
-  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).filter(n => !sharedOnly || sharedOnly.has(n)).slice(0, 10), [M, mode, sharedOnly]);
-  useEffect(() => {
-    // đổi sang ví chung mà nhóm đang chọn không thuộc danh sách → bỏ chọn
-    if (!sharedOnly) return;
-    if (cats.length > 1) {
-      const k = cats.filter(n => sharedOnly.has(n));
-      if (k.length !== cats.length) {
-        setCats(k.length > 1 ? k : []);
-        setCategory(k[0] || '');
-      }
-    } else if (category && !sharedOnly.has(category)) {
-      setCategory('');
-      setAuto(false);
-    }
-  }, [sharedOnly]);
+  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).slice(0, 10), [M, mode]);
   const chosen = cats.length > 1 ? cats : category ? [category] : [];
   const topAll = !editing && mode === 'income' && wallet === M.sharedWallet && M.catBy[CAT_CONTRIB] ? [CAT_CONTRIB].concat(top.filter(n => n !== CAT_CONTRIB)) : top; // ví chung: Partner contribution lên đầu
   const extra = chosen.filter(n => topAll.indexOf(n) < 0);
@@ -5282,7 +5233,6 @@ function AddTxSheet({
   useEffect(() => {
     if (editing || isT || cats.length > 1 || category && !auto) return;
     let c = predictByAmount(M, mode, amt);
-    if (c && sharedOnly && !sharedOnly.has(c)) c = '';
     if (c) {
       setCategory(c);
       setAuto(true);
@@ -5536,7 +5486,6 @@ function AddTxSheet({
       M: M,
       type: isT ? 'expense' : mode,
       value: category,
-      only: sharedOnly,
       onClose: () => setPicker(false),
       onPick: (n, t) => pick(n, t),
       canMulti: canMulti,
@@ -5751,7 +5700,6 @@ function AddTxSheet({
     M: M,
     type: isT ? 'expense' : mode,
     value: category,
-    only: sharedOnly,
     onClose: () => setPicker(false),
     canMulti: canMulti,
     values: isMulti ? cats : null,
@@ -6545,6 +6493,7 @@ function CategoryEdit({
 // ===================================================================
 // THỐNG KÊ CHI VÍ CHUNG (08/12/2026) — dùng ở tab Fund (app chủ) và tab Stats (app BS Hiền)
 // Dữ liệu: getSharedBootstrap().tx (kind 'expense' = chi từ quỹ). Nhóm theo nhóm cha; so với tháng trước cùng số ngày (tháng đang chạy).
+// 16/12/2026 (SPEC_FUND_WEEK): prop `full` (chỉ app chủ) = thêm Week | Month, biểu đồ 6 kỳ, bấm nhóm xem từng khoản. App BS Hiền giữ theo tháng.
 // ===================================================================
 const FS_CSS = `.fs-mon{display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px}
 .fs-mon button{width:36px;height:36px;border-radius:10px;background:var(--card);font-size:18px}
@@ -6554,11 +6503,43 @@ const FS_CSS = `.fs-mon{display:flex;align-items:center;justify-content:space-be
 .fs-row:first-child{border-top:0}.fs-row .ic{width:34px;height:34px;border-radius:50%;background:var(--bg);display:flex;align-items:center;justify-content:center;font-size:17px;flex:none}
 .fs-row .mid{flex:1;min-width:0}.fs-row .t{display:flex;justify-content:space-between;gap:8px;font-size:15px}
 .fs-row .bar{height:6px;border-radius:3px;background:var(--bg);margin-top:6px;overflow:hidden}.fs-row .bar i{display:block;height:100%;border-radius:3px;background:var(--green)}
-.fs-row .s{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}`;
+.fs-row .s{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}
+.fs-seg{display:flex;gap:4px;background:var(--card);border-radius:12px;padding:4px;margin:0 0 8px}.fs-seg button{flex:1;min-height:40px;border-radius:9px;font-weight:600;color:var(--muted)}.fs-seg button.on{background:var(--green);color:#fff}
+.fs-ch{display:flex;gap:6px;align-items:flex-end;margin-top:14px}.fs-ch button{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;font-size:11px;color:var(--muted)}
+.fs-ch .b{width:100%;max-width:34px;border-radius:5px 5px 0 0;background:var(--green);opacity:.35}.fs-ch .on .b{opacity:1}.fs-ch .on{color:var(--text,#fff);font-weight:700}
+button.fs-row{width:100%;text-align:left}
+.fs-it{display:flex;gap:10px;justify-content:space-between;padding:11px 0;border-top:1px solid var(--line, rgba(255,255,255,.06))}.fs-it:first-child{border-top:0}`;
+// ---- Kỳ = { from, to } (yyyy-MM-dd). Tuần: thứ 2 → Chủ nhật. ----
+const fsAdd = (d, k) => {
+  const x = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + k);
+  return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate());
+};
+const fsStart = (mode, d) => mode === 'week' ? fsAdd(d, -((dowOf(d) + 6) % 7)) : d.slice(0, 7) + '-01';
+const fsMove = (mode, from, k) => mode === 'week' ? fsAdd(from, 7 * k) : ymAdd(from.slice(0, 7), k) + '-01';
+const fsEnd = (mode, from) => fsAdd(fsMove(mode, from, 1), -1);
+/** Khoản chi của kỳ bắt đầu ở from; cutFrom = kỳ đang chạy cần so cùng số ngày (cắt theo số ngày đã qua). */
+function fsList(tx, mode, from, today, cutFrom) {
+  let to = fsEnd(mode, from);
+  if (cutFrom) {
+    const n = Math.round((Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10)) - Date.UTC(+cutFrom.slice(0, 4), +cutFrom.slice(5, 7) - 1, +cutFrom.slice(8, 10))) / 864e5);
+    const c = fsAdd(from, n);
+    if (c < to) to = c;
+  }
+  if (to > today) to = today;
+  return (tx || []).filter(t => t.kind === 'expense' && t.date >= from && t.date <= to);
+}
+const fsTotal = list => list.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+/** 6 kỳ cho biểu đồ: kết thúc ở kỳ hiện tại; đang xem kỳ cũ hơn thì kết thúc ở kỳ đang xem. */
+function fsPeriods(mode, from, cur) {
+  const end = from < fsMove(mode, cur, -5) ? from : cur;
+  return [5, 4, 3, 2, 1, 0].map(k => fsMove(mode, end, -k));
+}
 function FundStats({
   tx,
   cats,
-  today
+  today,
+  full,
+  labels
 }) {
   useEffect(() => {
     if (!document.getElementById('fs-css')) {
@@ -6568,8 +6549,15 @@ function FundStats({
       document.head.appendChild(s);
     }
   }, []);
-  const cur = today.slice(0, 7);
-  const [ym, setYm] = useState(cur);
+  const [mode, setMode] = useState(full ? 'week' : 'month');
+  const [sel, setSel] = useState(''); // '' = kỳ hiện tại
+  const [open, setOpen] = useState(''); // nhóm cha đang mở danh sách
+  const cur = fsStart(mode, today),
+    from = sel || cur,
+    prev = fsMove(mode, from, -1),
+    running = from === cur,
+    week = mode === 'week';
+  const go = f => setSel(f >= cur ? '' : f);
   const catBy = {};
   (cats || []).forEach(c => {
     catBy[c.name] = c;
@@ -6580,24 +6568,21 @@ function FundStats({
     display: n,
     icon: '🧾'
   };
-  const prev = ymAdd(ym, -1);
-  const running = ym === cur,
-    day = +today.slice(8, 10);
-  const sum = (m, cut) => {
+  const list = fsList(tx, mode, from, today),
+    before = fsList(tx, mode, prev, today, running ? from : '');
+  const group = l => {
     const o = {};
-    (tx || []).forEach(t => {
-      if (t.kind !== 'expense' || t.date.slice(0, 7) !== m || t.date > today) return;
-      if (cut && +t.date.slice(8, 10) > cut) return;
+    l.forEach(t => {
       const p = parentOf(t.category);
       o[p] = (o[p] || 0) + (Number(t.amount) || 0);
     });
     return o;
   };
-  const a = sum(ym),
-    b = sum(prev, running ? day : 0);
+  const a = group(list),
+    b = group(before),
+    ta = fsTotal(list),
+    tb = fsTotal(before);
   const keys = Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).sort((x, y) => (a[y] || 0) - (a[x] || 0));
-  const ta = Object.values(a).reduce((s, v) => s + v, 0),
-    tb = Object.values(b).reduce((s, v) => s + v, 0);
   const delta = (x, y) => {
     const d = x - y;
     if (Math.abs(d) < 0.5) return /*#__PURE__*/React.createElement("span", {
@@ -6607,21 +6592,43 @@ function FundStats({
       className: 'fs-d ' + (d > 0 ? 'up' : 'dn')
     }, d > 0 ? '▲' : '▼', " ", fmt(Math.abs(d)));
   };
-  const label = m => MON3[+m.slice(5, 7) - 1] + ' ' + m.slice(0, 4);
+  const mon = d => MON3[+d.slice(5, 7) - 1],
+    dm = d => +d.slice(8, 10) + ' ' + mon(d);
+  const label = f => {
+    if (!week) return mon(f) + ' ' + f.slice(0, 4);
+    const e = fsEnd('week', f);
+    return (f.slice(0, 7) === e.slice(0, 7) ? +f.slice(8, 10) : dm(f)) + ' – ' + dm(e);
+  };
+  const word = week ? 'week' : 'month';
+  const bars = full ? fsPeriods(mode, from, cur).map(f => ({
+    f,
+    v: fsTotal(fsList(tx, mode, f, today))
+  })) : [];
+  const max = Math.max(1, ...bars.map(x => x.v));
+  const who = t => labels ? t.created_by === 'partner' ? labels.partner : labels.owner : '';
   return /*#__PURE__*/React.createElement("div", {
     className: "fs"
-  }, /*#__PURE__*/React.createElement("div", {
+  }, full && /*#__PURE__*/React.createElement("div", {
+    className: "fs-seg"
+  }, [['week', 'Week'], ['month', 'Month']].map(([k, n]) => /*#__PURE__*/React.createElement("button", {
+    key: k,
+    className: mode === k ? 'on' : '',
+    onClick: () => {
+      setMode(k);
+      setSel('');
+    }
+  }, n))), /*#__PURE__*/React.createElement("div", {
     className: "fs-mon"
   }, /*#__PURE__*/React.createElement("button", {
-    onClick: () => setYm(ymAdd(ym, -1)),
-    "aria-label": "Previous month"
-  }, "\u2039"), /*#__PURE__*/React.createElement("b", null, label(ym), running ? ' · to date' : ''), /*#__PURE__*/React.createElement("button", {
-    onClick: () => setYm(ymAdd(ym, 1)),
-    disabled: ym >= cur,
+    onClick: () => go(prev),
+    "aria-label": 'Previous ' + word
+  }, "\u2039"), /*#__PURE__*/React.createElement("b", null, label(from), running ? week ? ' · this week' : ' · to date' : ''), /*#__PURE__*/React.createElement("button", {
+    onClick: () => go(fsMove(mode, from, 1)),
+    disabled: running,
     style: {
-      opacity: ym >= cur ? .3 : 1
+      opacity: running ? .3 : 1
     },
-    "aria-label": "Next month"
+    "aria-label": 'Next ' + word
   }, "\u203A")), /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
@@ -6637,17 +6644,33 @@ function FundStats({
     }
   }, /*#__PURE__*/React.createElement("span", {
     className: "small muted"
-  }, "vs ", label(prev), running ? ' (same days)' : '', ": ", fmt(tb)), delta(ta, tb))), /*#__PURE__*/React.createElement("div", {
+  }, "vs ", label(prev), running ? ' (same days)' : '', ": ", fmt(tb)), delta(ta, tb)), full && /*#__PURE__*/React.createElement("div", {
+    className: "fs-ch"
+  }, bars.map(x => /*#__PURE__*/React.createElement("button", {
+    key: x.f,
+    className: x.f === from ? 'on' : '',
+    onClick: () => go(x.f),
+    "aria-label": label(x.f) + ': ' + fmt(x.v)
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "num"
+  }, x.v ? fmt(x.v) : ''), /*#__PURE__*/React.createElement("i", {
+    className: "b",
+    style: {
+      height: Math.max(2, Math.round(x.v / max * 80))
+    }
+  }), /*#__PURE__*/React.createElement("span", null, week ? +x.f.slice(8, 10) + '/' + +x.f.slice(5, 7) : mon(x.f)))))), /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, !keys.length && /*#__PURE__*/React.createElement("div", {
     className: "empty"
-  }, "No spending this month"), keys.map(k => {
+  }, "No spending this ", word), keys.map(k => {
     const c = info(k),
       v = a[k] || 0,
-      pct = ta ? v / ta : 0;
-    return /*#__PURE__*/React.createElement("div", {
+      pct = ta ? v / ta : 0,
+      Row = full && v ? 'button' : 'div';
+    return /*#__PURE__*/React.createElement(Row, {
       className: "fs-row",
-      key: k
+      key: k,
+      onClick: full && v ? () => setOpen(k) : undefined
     }, /*#__PURE__*/React.createElement("div", {
       className: "ic"
     }, c.icon || '🧾'), /*#__PURE__*/React.createElement("div", {
@@ -6658,7 +6681,7 @@ function FundStats({
       className: "ellipsis"
     }, c.display || k), /*#__PURE__*/React.createElement("b", {
       className: "num"
-    }, fmt(v))), /*#__PURE__*/React.createElement("div", {
+    }, fmt(v), full && v ? ' ›' : '')), /*#__PURE__*/React.createElement("div", {
       className: "bar"
     }, /*#__PURE__*/React.createElement("i", {
       style: {
@@ -6666,8 +6689,33 @@ function FundStats({
       }
     })), /*#__PURE__*/React.createElement("div", {
       className: "s"
-    }, /*#__PURE__*/React.createElement("span", null, Math.round(pct * 100), "% \xB7 last month ", fmt(b[k] || 0)), delta(v, b[k] || 0))));
-  })));
+    }, /*#__PURE__*/React.createElement("span", null, Math.round(pct * 100), "% \xB7 last ", word, " ", fmt(b[k] || 0)), delta(v, b[k] || 0))));
+  })), open && /*#__PURE__*/React.createElement(Sheet, {
+    title: info(open).display || open,
+    onClose: () => setOpen('')
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "fs-tot",
+    style: {
+      margin: '4px 4px 10px'
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, label(from)), /*#__PURE__*/React.createElement("b", {
+    className: "num"
+  }, fmt(a[open] || 0))), /*#__PURE__*/React.createElement("div", {
+    className: "card"
+  }, list.filter(t => parentOf(t.category) === open).sort((x, y) => x.date < y.date ? 1 : -1).map(t => /*#__PURE__*/React.createElement("div", {
+    className: "fs-it",
+    key: t.id
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      minWidth: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", null, info(t.category).display, t.note ? ' · ' + t.note : ''), /*#__PURE__*/React.createElement("div", {
+    className: "small muted"
+  }, dm(t.date), who(t) ? ' · ' + who(t) : '')), /*#__PURE__*/React.createElement("b", {
+    className: "num"
+  }, fmt(t.amount)))))));
 }
 
 // ===================================================================
@@ -6720,6 +6768,8 @@ const SH_CSS = `
 .sh .fab2{position:fixed;right:max(18px,calc(50vw - 242px));bottom:calc(22px + var(--safe-b));width:58px;height:58px;border-radius:50%;background:var(--green);color:#fff;font-size:32px;line-height:1;box-shadow:0 6px 20px rgba(0,0,0,.5);z-index:30}
 .sh{padding-bottom:110px}
 .sh .empty{padding:26px;text-align:center;color:var(--muted)}
+.sh .catbox{max-height:300px;overflow-y:auto;-webkit-overflow-scrolling:touch;background:var(--card);border-radius:14px;padding:4px 12px}
+.sh .catg{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0;border-top:1px solid var(--line)}.sh .catg:first-of-type{border-top:0}
 .sh .keybox{margin:30px 0;text-align:center}
 .sh .keybox input{margin:12px 0}
 `;
@@ -6729,6 +6779,7 @@ const SH_CSS = `
   document.head.appendChild(s);
 })();
 const SH_BOOT = 'exp_s_boot';
+const shCats = B => (B.categories || []).concat(B.otherCats || []); // chọn được + chỉ để hiện tên
 const shNewId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const shDateAdd = (d, k) => {
   const x = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + k);
@@ -6736,6 +6787,24 @@ const shDateAdd = (d, k) => {
 };
 const shDayLabel = (d, today) => d === today ? 'Today' : d === shDateAdd(today, -1) ? 'Yesterday' : WEEKDAYS[dowOf(d)].slice(0, 3) + ', ' + +d.slice(8, 10) + ' ' + MON3[+d.slice(5, 7) - 1];
 const shShort = d => pad2(+d.slice(8, 10)) + '/' + pad2(+d.slice(5, 7));
+
+/** Nhóm cha đứng đầu, nhóm con theo sau; cha không chọn được thì con vẫn gom chung. */
+function shGroups(cats) {
+  const by = {},
+    order = [];
+  cats.forEach(c => {
+    const k = c.parent || c.name;
+    if (!by[k]) {
+      by[k] = [];
+      order.push(k);
+    }
+    if (c.name === k) by[k].unshift(c);else by[k].push(c);
+  });
+  return order.map(k => ({
+    key: k,
+    items: by[k]
+  }));
+}
 function shRound2(v) {
   return Math.round(v * 100) / 100;
 }
@@ -6794,7 +6863,7 @@ function SharedTxForm({
       setBusy(false);
     }
   }
-  const catObj = n => (B.categories || []).find(c => c.name === n);
+  const catObj = n => shCats(B).find(c => c.name === n);
   const title = readOnly ? 'Entry' : tx ? 'Edit entry' : 'New entry';
   if (readOnly) {
     const c = catObj(tx.category);
@@ -6866,16 +6935,18 @@ function SharedTxForm({
   }, "Top up ", fmt(needP), "K \u2014 to reach ", B.ratio.partner, "%")), kind === 'expense' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "lbl"
   }, "Category"), /*#__PURE__*/React.createElement("div", {
-    className: "chips",
-    style: {
-      flexWrap: 'wrap',
-      overflow: 'visible'
-    }
-  }, (B.categories || []).map(c => /*#__PURE__*/React.createElement("button", {
+    className: "catbox"
+  }, shGroups(B.categories || []).map(g => /*#__PURE__*/React.createElement("div", {
+    className: "catg",
+    key: g.key
+  }, g.items.map(c => /*#__PURE__*/React.createElement("button", {
     key: c.name,
     className: 'chip' + (cat === c.name ? ' on' : ''),
+    style: c.name === g.key ? {
+      fontWeight: 700
+    } : null,
     onClick: () => setCat(c.name)
-  }, c.icon, " ", c.display || c.name)))), /*#__PURE__*/React.createElement("div", {
+  }, c.icon, " ", c.display || c.name)))))), /*#__PURE__*/React.createElement("div", {
     className: "lbl"
   }, "Note"), /*#__PURE__*/React.createElement("input", {
     className: "fld",
@@ -7089,7 +7160,7 @@ function SharedApp() {
   } : null;
   const ym = ymOf(today);
   const spent = shRound2(B.tx.filter(t => t.kind === 'expense' && ymOf(t.date) === ym).reduce((a, t) => a + t.amount, 0));
-  const catObj = n => (B.categories || []).find(c => c.name === n);
+  const catObj = n => shCats(B).find(c => c.name === n);
   const list = B.tx.slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
   const days = [];
   list.forEach(t => {
@@ -7127,7 +7198,7 @@ function SharedApp() {
     className: "sec"
   }, "Spending"), /*#__PURE__*/React.createElement(FundStats, {
     tx: B.tx,
-    cats: B.categories,
+    cats: shCats(B),
     today: today
   })), view !== 'stats' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "sec"
