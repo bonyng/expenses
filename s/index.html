@@ -734,6 +734,9 @@ const sharedLabels = M => ({
   partner: String(M.settings.shared_partner_label || '') || 'Partner'
 });
 /** Phần tương ứng của chủ khi người yêu đóng x: x × me / partner, làm tròn nghìn. */
+// Nhóm riêng của chủ: ẩn khỏi Couple Fund (kèm nhóm con). Phải giống FUND_HIDDEN trong apps-script/Shared.gs.
+const FUND_HIDDEN = ['Gia đình', 'Bạn bè & Người yêu', 'Công ty', 'Bảo hiểm', 'Hoá đơn & Tiện ích', 'Giáo dục'];
+const fundHides = (M, n) => n === CAT_LOVER || FUND_HIDDEN.includes(n) || FUND_HIDDEN.includes((M.catBy[n] || {}).parent);
 const matchShare = (M, x) => {
   const r = sharedRatio(M);
   return Math.round(x * r.me / r.partner);
@@ -5071,7 +5074,26 @@ function AddTxSheet({
   const [err, setErr] = useState('');
   const quickAmts = String(M.settings.quick_amounts || '').split(',').map(s => parseNum(s)).filter(Boolean);
   const isT = mode === 'transfer';
-  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).slice(0, 10), [M, mode]);
+  // Chi từ ví chung: ẩn các nhóm riêng của chủ (16/12/2026). Đang sửa dòng cũ thì vẫn giữ nhóm của dòng đó.
+  const sharedOnly = useMemo(() => {
+    if (!M.sharedWallet || wallet !== M.sharedWallet || mode !== 'expense') return null;
+    return new Set(M.cats.filter(c => c.type === 'expense' && (!fundHides(M, c.name) || editing && tx.category === c.name)).map(c => c.name));
+  }, [M, wallet, mode]);
+  const top = useMemo(() => isT ? [] : suggestCategories(M, mode).filter(n => !sharedOnly || sharedOnly.has(n)).slice(0, 10), [M, mode, sharedOnly]);
+  useEffect(() => {
+    // đổi sang ví chung mà nhóm đang chọn bị ẩn → bỏ chọn
+    if (!sharedOnly) return;
+    if (cats.length > 1) {
+      const k = cats.filter(n => sharedOnly.has(n));
+      if (k.length !== cats.length) {
+        setCats(k.length > 1 ? k : []);
+        setCategory(k[0] || '');
+      }
+    } else if (category && !sharedOnly.has(category)) {
+      setCategory('');
+      setAuto(false);
+    }
+  }, [sharedOnly]);
   const chosen = cats.length > 1 ? cats : category ? [category] : [];
   const topAll = !editing && mode === 'income' && wallet === M.sharedWallet && M.catBy[CAT_CONTRIB] ? [CAT_CONTRIB].concat(top.filter(n => n !== CAT_CONTRIB)) : top; // ví chung: Partner contribution lên đầu
   const extra = chosen.filter(n => topAll.indexOf(n) < 0);
@@ -5233,6 +5255,7 @@ function AddTxSheet({
   useEffect(() => {
     if (editing || isT || cats.length > 1 || category && !auto) return;
     let c = predictByAmount(M, mode, amt);
+    if (c && sharedOnly && !sharedOnly.has(c)) c = '';
     if (c) {
       setCategory(c);
       setAuto(true);
@@ -5486,6 +5509,7 @@ function AddTxSheet({
       M: M,
       type: isT ? 'expense' : mode,
       value: category,
+      only: sharedOnly,
       onClose: () => setPicker(false),
       onPick: (n, t) => pick(n, t),
       canMulti: canMulti,
@@ -5700,6 +5724,7 @@ function AddTxSheet({
     M: M,
     type: isT ? 'expense' : mode,
     value: category,
+    only: sharedOnly,
     onClose: () => setPicker(false),
     canMulti: canMulti,
     values: isMulti ? cats : null,
@@ -6936,7 +6961,7 @@ function SharedTxForm({
     className: "lbl"
   }, "Category"), /*#__PURE__*/React.createElement("div", {
     className: "catbox"
-  }, shGroups(B.categories || []).map(g => /*#__PURE__*/React.createElement("div", {
+  }, shGroups((B.categories || []).concat((B.otherCats || []).filter(c => tx && c.name === tx.category))).map(g => /*#__PURE__*/React.createElement("div", {
     className: "catg",
     key: g.key
   }, g.items.map(c => /*#__PURE__*/React.createElement("button", {
