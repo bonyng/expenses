@@ -6493,7 +6493,7 @@ function CategoryEdit({
 // ===================================================================
 // THỐNG KÊ CHI VÍ CHUNG (08/12/2026) — dùng ở tab Fund (app chủ) và tab Stats (app BS Hiền)
 // Dữ liệu: getSharedBootstrap().tx (kind 'expense' = chi từ quỹ). Nhóm theo nhóm cha; so với tháng trước cùng số ngày (tháng đang chạy).
-// 16/12/2026 (SPEC_FUND_WEEK): prop `full` (chỉ app chủ) = thêm Week | Month, biểu đồ 6 kỳ, bấm nhóm xem từng khoản. App BS Hiền giữ theo tháng.
+// 16/12/2026 (SPEC_FUND_WEEK): prop `full` (cả 2 app) = thêm Week | Month, biểu đồ 6 kỳ, bấm nhóm xem từng khoản.
 // ===================================================================
 const FS_CSS = `.fs-mon{display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px}
 .fs-mon button{width:36px;height:36px;border-radius:10px;background:var(--card);font-size:18px}
@@ -7199,7 +7199,9 @@ function SharedApp() {
   }, "Spending"), /*#__PURE__*/React.createElement(FundStats, {
     tx: B.tx,
     cats: shCats(B),
-    today: today
+    today: today,
+    full: true,
+    labels: lab
   })), view !== 'stats' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "sec"
   }, "Contributions"), /*#__PURE__*/React.createElement("div", {
